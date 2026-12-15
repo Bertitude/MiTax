@@ -64,6 +64,23 @@ function reflowItems(items) {
   return text;
 }
 
+async function destroyDocument(doc) {
+  // Release the PDFDocumentProxy (page trees, fonts, copied buffer) — this runs
+  // in a long-lived Electron main process, so leaking it per import accumulates.
+  // pdfjs-dist v6 removed PDFDocumentProxy.prototype.destroy() in favour of
+  // doc.loadingTask.destroy(); support both so upgrades don't break cleanup.
+  if (!doc) return;
+  try {
+    if (typeof doc.destroy === 'function') {
+      await doc.destroy();
+    } else if (doc.loadingTask && typeof doc.loadingTask.destroy === 'function') {
+      await doc.loadingTask.destroy();
+    } else if (typeof doc.cleanup === 'function') {
+      await doc.cleanup();
+    }
+  } catch (_) { /* best-effort release */ }
+}
+
 async function extractText(buffer) {
   const doc = await getDocument(buffer);
   try {
@@ -77,10 +94,7 @@ async function extractText(buffer) {
     }
     return out;
   } finally {
-    // Release the PDFDocumentProxy (page trees, fonts, the copied buffer) —
-    // this runs in a long-lived Electron main process, so leaking it per import
-    // accumulates. destroy() never rejects meaningfully; guard anyway.
-    await doc.destroy().catch(() => {});
+    await destroyDocument(doc);
   }
 }
 
@@ -101,8 +115,8 @@ async function extractPageItems(buffer) {
     }
     return pages;
   } finally {
-    await doc.destroy().catch(() => {});
+    await destroyDocument(doc);
   }
 }
 
-module.exports = { extractText, extractPageItems, reflowItems };
+module.exports = { extractText, extractPageItems, reflowItems, destroyDocument };
