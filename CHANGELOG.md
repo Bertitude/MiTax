@@ -4,6 +4,32 @@ All notable changes to MiTax are documented here.
 
 ---
 
+## [1.4.0] — 2026-12-15
+
+### Added
+- **Zero-dependency `.xlsx` statement import (`src/parsers/xlsx.js`).** `.xlsx` files accepted by the file picker and drag-and-drop zone now parse natively without external dependencies (avoiding vulnerable SheetJS npm releases). Includes zip-bomb size/entry caps, CRC-32 validation, path-traversal and XXE guards, multi-row bank preamble detection, sparse column handling, and 1900/1904 Excel serial dates.
+- **Provisional 2027 Jamaica `TAX_PARAMS` (`src/tax/s04.js`).** Added a provisional 2027 entry (`$1,978,212` weighted threshold reflecting the scheduled April 1, 2027 increase to `$2,003,496`) with `taxParamsStatus()` warning support until TAJ publishes its official 2027 Technical Advisory.
+- **P24 Approved Pension & overlapping-employer detection (`src/p24.js`, `renderer/app.js`, `renderer/index.html`).** Added an optional encrypted **Approved Pension / Superannuation** field to P24 records, automatic detection/badging of months with multiple overlapping employers, a separate **MLSS/TAJ NIS Overpayment Refund** warning when P24 employee NIS exceeds `$150,000`, and `incomeTaxRefundable` reporting when PAYE exceeds consolidated Income Tax.
+- **Current-year S04 preview.** The S04 Tax Year selector now includes the current year (still defaulting to the prior year) so filers can preview their return before year-end.
+
+### Changed
+- **Jamaica TAJ Form S04 tax engine overhaul (`src/tax/s04.js`, `renderer/app.js`).** Aligned calculations with TAJ self-employed Form S04 rules:
+  - Removed the non-existent automatic 20% standard deduction; S04, Dashboard, and S04A now use actual classified business expenses only (never deducting from P24 employment salary).
+  - Updated self-employed statutory contribution rates from employee PAYE rates (`3%` NIS / `2%` NHT) to self-employed rates (**6% NIS** on remaining headroom under the shared `$5,000,000` annual ceiling; **3% NHT** on net self-employed profit only, excluding P24 emoluments).
+  - Updated Education Tax (`2.25%`) to calculate on post-NIS self-employed statutory income.
+  - Fixed the 30% Income Tax bracket to trigger at **`$6,000,000` of Statutory Income** rather than Chargeable Income.
+  - Updated the TAJ Field Guide and PDF export to include P24 Employment Income in Part A and display the accurate Chargeable Income formula.
+- **Migrated LunchMoney client to API v2 (`src/lunchmoney.js`).** Switched from deprecated v1 (`dev.lunchmoney.app/v1`) and `node-fetch` to **API v2** (`api.lunchmoney.dev/v2`) using Node's native `fetch`, including `/v2/manual_accounts`, nested `/v2/categories` flattening, v2 bank-ledger ↔ MiTax sign normalization, and real `DELETE /v2/transactions/:id` (`204 No Content`) for phantom-balance removal.
+- **Upgraded EOL runtimes & dependencies (`package.json`, `.github/workflows/`).** Upgraded Electron `41` → `45.7.0`, Node CI/Release workflows `20` → `22` LTS, `better-sqlite3` → `13.2.0`, `pdfjs-dist` → `6.5.438` (with v6 `doc.loadingTask.destroy()` cleanup support), `electron-builder` → `26.18.1`, `electron-updater` → `6.8.11`, and patched `js-yaml` → `4.3.3` (0 runtime `npm audit` vulnerabilities).
+
+### Fixed
+- **Foreign-currency duplicate & sign-flip detection (`src/reconcile.js`, `main.js`).** `classifyImportRows()` and `check-duplicates` now compare transactions in their native currency instead of JMD `to_base`, restoring duplicate and sign-flip detection for USD/multi-currency accounts (Wise, PayPal, Stripe, UNFCU).
+- **Dashboard Plaid coverage & timezone clamping (`main.js`).** Namespaced manual asset vs. Plaid coverage keys (`asset:` / `plaid:`) so Plaid-synced accounts are no longer falsely flagged as missing every month, and clamped YTD fetches using the user's configured timezone.
+- **S04 Monthly Breakdown classification (`src/tax/s04.js`).** `buildMonthlyBreakdown()` now uses the same `classify(tx)` engine (skipping transfers/excluded/unclassified rows and netting refunds) so monthly charts match headline S04 figures.
+- **SQLite connection hygiene & updater IPC hardening (`src/db.js`, `src/updater.js`, `main.js`, `preload.js`).** Consolidated four separate SQLite connections into a single WAL/secure-delete singleton (`busy_timeout = 5000`, conditional `VACUUM`), protected all `updater:*` IPC channels with `isTrustedSender`, and removed unused `apiKey` parameter signatures from `preload.js`.
+
+---
+
 ## [1.3.16] — 2026-08-04
 
 ### Added
