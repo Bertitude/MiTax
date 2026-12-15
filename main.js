@@ -700,11 +700,12 @@ handle('get-dashboard-data', async (event, { year, quarter, timezone, userCatego
   const result = {
     assets:               [],
     ytdIncome:            0,
+    ytdExpenses:          0,
     trackerAccounts:      [],
     quarterlyTaxEstimate: null,
   };
 
-  // ── LunchMoney: assets + YTD income + quarterly tax estimate ────────────
+  // ── LunchMoney: assets + YTD income/expenses + quarterly tax estimate ───
   if (apiKey) {
     try {
       const { getAllLmAccounts, getTransactions, getCategories, resolveTxAmount } = require('./src/lunchmoney');
@@ -724,20 +725,31 @@ handle('get-dashboard-data', async (event, { year, quarter, timezone, userCatego
             endDate:   ytdEnd,
           });
 
-      // YTD income = CLASSIFIED income (same engine as the S04 report), not
-      // every positive amount — transfers, refunds, and unclassified credits
-      // no longer inflate the headline number.
+      // YTD income & expenses = CLASSIFIED (same engine as the S04 report) —
+      // transfers, ignored categories, and unclassified credits are excluded,
+      // and expense refunds net against expenses (floored per category at 0).
       let categories = [];
       try { categories = await getCategories(apiKey); } catch (_) { /* keyword fallback */ }
       const classify = buildClassifier({ categories, userCategoryMappings: userCategoryMappings || {} });
-      result.ytdIncome = Math.max(0, ytdTxs.reduce((sum, tx) => {
+      let ytdIncomeRaw = 0;
+      const ytdExpByCat = {};
+      for (const tx of ytdTxs) {
+        const amount = resolveTxAmount(tx);
+        if (!amount) continue;
         const { bucket } = classify(tx);
-        return bucket.startsWith('income:') ? sum + resolveTxAmount(tx) : sum;
-      }, 0));
+        if (bucket.startsWith('income:')) {
+          ytdIncomeRaw += amount;
+        } else if (bucket === 'expense') {
+          const catLabel = tx.category_name || tx.category || 'Uncategorized';
+          ytdExpByCat[catLabel] = (ytdExpByCat[catLabel] || 0) + (amount < 0 ? Math.abs(amount) : -amount);
+        }
+      }
+      result.ytdIncome   = Math.max(0, ytdIncomeRaw);
+      result.ytdExpenses = Object.values(ytdExpByCat).reduce((s, v) => s + Math.max(0, v), 0);
 
-      // Quarterly tax estimate — extrapolate YTD income to annual, apply S04 rates.
-      // getTaxParams falls back to the nearest-earlier defined year (not a hard-
-      // coded 2025), matching the S04/S04A path.
+      // Quarterly tax estimate — extrapolate YTD income & expenses to annual,
+      // apply S04 rates. getTaxParams falls back to the nearest-earlier defined
+      // year (not a hard-coded 2025), matching the S04/S04A path.
       const { params } = getTaxParams(year);
       let monthsElapsed;
       if (todayStr < yearStart) {
@@ -751,19 +763,24 @@ handle('get-dashboard-data', async (event, { year, quarter, timezone, userCatego
       const annualEst = monthsElapsed > 0
         ? (result.ytdIncome / monthsElapsed) * 12
         : result.ytdIncome * 4;
+      const annualExpEst = monthsElapsed > 0
+        ? (result.ytdExpenses / monthsElapsed) * 12
+        : result.ytdExpenses * 4;
 
       // Shared with the S04A estimate (integer-cents math in src/tax/s04.js).
-      const est = estimateAnnualTax(annualEst, params);
+      const est = estimateAnnualTax(annualEst, params, annualExpEst);
       const r2 = v => Math.round(v * 100) / 100;
 
       result.quarterlyTaxEstimate = {
-        annualEstimate: r2(annualEst),
-        monthsElapsed:  Math.round(monthsElapsed * 10) / 10,
-        nis:            r2(est.nis       / 4),
-        nht:            r2(est.nht       / 4),
-        edTax:          r2(est.edTax     / 4),
-        incomeTax:      r2(est.incomeTax / 4),
-        total:          r2(est.total     / 4),
+        annualEstimate:        r2(annualEst),
+        ytdExpenses:           r2(result.ytdExpenses),
+        annualExpenseEstimate: r2(annualExpEst),
+        monthsElapsed:         Math.round(monthsElapsed * 10) / 10,
+        nis:                   r2(est.nis       / 4),
+        nht:                   r2(est.nht       / 4),
+        edTax:                 r2(est.edTax     / 4),
+        incomeTax:             r2(est.incomeTax / 4),
+        total:                 r2(est.total     / 4),
       };
 
       // ── Missing statements: derive from YTD transactions already fetched ──
@@ -1050,23 +1067,35 @@ handle('generate-s04a', async (event, { currentYear, timezone, userCategoryMappi
     const endDate = todayStr < yearEnd ? todayStr : yearEnd;
 
     let currentYtdIncome = 0;
+    let currentYtdExpenses = 0;
     if (apiKey) {
       const ytdTxs = await getTransactions(apiKey, {
         startDate: `${currentYear}-01-01`,
         endDate,
       });
-      // Classified income only (same engine as S04/dashboard) — transfers,
+      // Classified income & expenses (same engine as S04/dashboard) — transfers,
       // refunds, and unclassified credits don't inflate the trend.
       let categories = [];
       try { categories = await getCategories(apiKey); } catch (_) { /* keyword fallback */ }
       const classify = buildClassifier({ categories, userCategoryMappings: userCategoryMappings || {} });
-      currentYtdIncome = Math.max(0, ytdTxs.reduce((sum, tx) => {
+      let ytdIncomeRaw = 0;
+      const ytdExpByCat = {};
+      for (const tx of ytdTxs) {
+        const amount = resolveTxAmount(tx);
+        if (!amount) continue;
         const { bucket } = classify(tx);
-        return bucket.startsWith('income:') ? sum + resolveTxAmount(tx) : sum;
-      }, 0));
+        if (bucket.startsWith('income:')) {
+          ytdIncomeRaw += amount;
+        } else if (bucket === 'expense') {
+          const catLabel = tx.category_name || tx.category || 'Uncategorized';
+          ytdExpByCat[catLabel] = (ytdExpByCat[catLabel] || 0) + (amount < 0 ? Math.abs(amount) : -amount);
+        }
+      }
+      currentYtdIncome   = Math.max(0, ytdIncomeRaw);
+      currentYtdExpenses = Object.values(ytdExpByCat).reduce((s, v) => s + Math.max(0, v), 0);
     }
 
-    const estimate = generateS04A({ currentYear, priorYearFiling, currentYtdIncome, todayStr });
+    const estimate = generateS04A({ currentYear, priorYearFiling, currentYtdIncome, currentYtdExpenses, todayStr });
     return { success: true, data: estimate };
   } catch (err) {
     return { success: false, error: err.message };

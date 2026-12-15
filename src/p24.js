@@ -21,6 +21,7 @@ function getDB() {
   const db = getSharedDB();
   if (initializedDb !== db) {
     initSchema(db);
+    migrateSchema(db);
     migrateEncryption(db);
     initializedDb = db;
   }
@@ -30,7 +31,7 @@ function getDB() {
 // Sensitive value columns (payroll figures + tax registration number + notes).
 // year/month/employer_name stay plaintext — needed for filtering and the
 // ORDER BY employer_name sort.
-const ENC_NUM_COLS = ['gross_emoluments', 'nis_deducted', 'nht_deducted', 'ed_tax_deducted', 'paye_deducted', 'net_pay'];
+const ENC_NUM_COLS = ['gross_emoluments', 'pension_deducted', 'nis_deducted', 'nht_deducted', 'ed_tax_deducted', 'paye_deducted', 'net_pay'];
 const ENC_STR_COLS = ['employer_trn', 'notes'];
 
 // One-time, idempotent, non-destructive migration (see filings.js for rationale).
@@ -63,6 +64,15 @@ function decodeRow(row) {
   return row;
 }
 
+// Add columns introduced after the initial schema. Safe to re-run — checks
+// the current column list before ALTER TABLE. Keep this additive-only.
+function migrateSchema(db) {
+  const cols = db.prepare('PRAGMA table_info(p24_entries)').all().map(c => c.name);
+  if (!cols.includes('pension_deducted')) {
+    db.exec('ALTER TABLE p24_entries ADD COLUMN pension_deducted REAL DEFAULT 0');
+  }
+}
+
 function initSchema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS p24_entries (
@@ -72,6 +82,7 @@ function initSchema(db) {
       employer_name    TEXT NOT NULL,
       employer_trn     TEXT,              -- optional Tax Registration Number
       gross_emoluments REAL DEFAULT 0,   -- total gross pay before deductions
+      pension_deducted REAL DEFAULT 0,   -- Approved Pension / Superannuation
       nis_deducted     REAL DEFAULT 0,   -- National Insurance Scheme
       nht_deducted     REAL DEFAULT 0,   -- National Housing Trust
       ed_tax_deducted  REAL DEFAULT 0,   -- Education Tax
@@ -92,7 +103,7 @@ function saveEntry({
   id,
   year, month,
   employerName, employerTrn,
-  grossEmoluments, nisDeducted, nhtDeducted, edTaxDeducted, payeDeducted, netPay,
+  grossEmoluments, pensionDeducted, nisDeducted, nhtDeducted, edTaxDeducted, payeDeducted, netPay,
   notes,
 }) {
   const db = getDB();
@@ -103,7 +114,7 @@ function saveEntry({
       UPDATE p24_entries SET
         year = ?, month = ?,
         employer_name = ?, employer_trn = ?,
-        gross_emoluments = ?, nis_deducted = ?, nht_deducted = ?,
+        gross_emoluments = ?, pension_deducted = ?, nis_deducted = ?, nht_deducted = ?,
         ed_tax_deducted = ?, paye_deducted = ?, net_pay = ?,
         notes = ?,
         updated_at = datetime('now')
@@ -111,7 +122,7 @@ function saveEntry({
     `).run(
       year, month,
       employerName, encStr(employerTrn || null),
-      encNum(grossEmoluments || 0), encNum(nisDeducted || 0), encNum(nhtDeducted || 0),
+      encNum(grossEmoluments || 0), encNum(pensionDeducted || 0), encNum(nisDeducted || 0), encNum(nhtDeducted || 0),
       encNum(edTaxDeducted || 0), encNum(payeDeducted || 0), encNum(netPay || 0),
       encStr(notes || null),
       id,
@@ -123,13 +134,13 @@ function saveEntry({
   const result = db.prepare(`
     INSERT INTO p24_entries
       (year, month, employer_name, employer_trn,
-       gross_emoluments, nis_deducted, nht_deducted,
+       gross_emoluments, pension_deducted, nis_deducted, nht_deducted,
        ed_tax_deducted, paye_deducted, net_pay, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     year, month,
     employerName, encStr(employerTrn || null),
-    encNum(grossEmoluments || 0), encNum(nisDeducted || 0), encNum(nhtDeducted || 0),
+    encNum(grossEmoluments || 0), encNum(pensionDeducted || 0), encNum(nisDeducted || 0), encNum(nhtDeducted || 0),
     encNum(edTaxDeducted || 0), encNum(payeDeducted || 0), encNum(netPay || 0),
     encStr(notes || null),
   );
@@ -148,32 +159,66 @@ function getEntriesForYear(year) {
 }
 
 /**
- * Returns aggregated P24 totals for a given year — used by the S04 generator.
+ * Pure aggregator over decoded p24_entries rows for a year.
+ * Computes payroll totals, distinct normalized employer count, and any
+ * months (1..12) where more than one distinct employer appears.
  */
-function getP24TotalsForYear(year) {
-  const db    = getDB();
-  const rows  = getEntriesForYear(year);
-
+function summarizeP24Rows(rows) {
   const totals = {
-    grossEmoluments: 0,
-    nisDeducted:     0,
-    nhtDeducted:     0,
-    edTaxDeducted:   0,
-    payeDeducted:    0,
-    netPay:          0,
-    entryCount:      rows.length,
+    grossEmoluments:   0,
+    pensionDeducted:   0,
+    nisDeducted:       0,
+    nhtDeducted:       0,
+    edTaxDeducted:     0,
+    payeDeducted:      0,
+    netPay:            0,
+    entryCount:        rows.length,
+    employerCount:     0,
+    overlappingMonths: [],
   };
+
+  const allEmployers = new Set();
+  const employersByMonth = new Map();
 
   for (const r of rows) {
     totals.grossEmoluments += r.gross_emoluments || 0;
+    totals.pensionDeducted += r.pension_deducted || 0;
     totals.nisDeducted     += r.nis_deducted     || 0;
     totals.nhtDeducted     += r.nht_deducted     || 0;
     totals.edTaxDeducted   += r.ed_tax_deducted  || 0;
     totals.payeDeducted    += r.paye_deducted    || 0;
     totals.netPay          += r.net_pay          || 0;
+
+    const normEmp = String(r.employer_name || '').trim().toLowerCase();
+    if (normEmp) {
+      allEmployers.add(normEmp);
+      const m = Number(r.month);
+      if (Number.isInteger(m) && m >= 1 && m <= 12) {
+        let monthSet = employersByMonth.get(m);
+        if (!monthSet) {
+          monthSet = new Set();
+          employersByMonth.set(m, monthSet);
+        }
+        monthSet.add(normEmp);
+      }
+    }
   }
 
+  totals.employerCount = allEmployers.size;
+  totals.overlappingMonths = [...employersByMonth.entries()]
+    .filter(([, set]) => set.size > 1)
+    .map(([m]) => m)
+    .sort((a, b) => a - b);
+
   return totals;
+}
+
+/**
+ * Returns aggregated P24 totals for a given year — used by the S04 generator.
+ */
+function getP24TotalsForYear(year) {
+  const rows = getEntriesForYear(year);
+  return summarizeP24Rows(rows);
 }
 
 // ─── Delete ───────────────────────────────────────────────────────────────────
@@ -183,4 +228,4 @@ function deleteEntry(id) {
   db.prepare('DELETE FROM p24_entries WHERE id = ?').run(id);
 }
 
-module.exports = { saveEntry, getEntriesForYear, getP24TotalsForYear, deleteEntry };
+module.exports = { saveEntry, getEntriesForYear, getP24TotalsForYear, deleteEntry, summarizeP24Rows, migrateSchema };

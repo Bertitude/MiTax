@@ -3,80 +3,224 @@
 const test   = require('node:test');
 const assert = require('node:assert/strict');
 
-const { generateS04, generateS04A, getTaxParams, taxParamsStatus, TAX_PARAMS } = require('../src/tax/s04');
+const {
+  generateS04,
+  generateS04A,
+  getTaxParams,
+  taxParamsStatus,
+  estimateAnnualTax,
+  TAX_PARAMS,
+} = require('../src/tax/s04');
+const { summarizeP24Rows, migrateSchema } = require('../src/p24');
 
 test('getTaxParams: exact match and fallback selection', () => {
   assert.equal(getTaxParams(2023).fallback, null);
   assert.equal(getTaxParams(2023).params.personalThreshold, 1500096);
+  assert.equal(getTaxParams(2027).fallback, null);
+  assert.equal(getTaxParams(2027).params.personalThreshold, 1978212);
+  assert.equal(getTaxParams(2027).params.provisional, true);
 
-  // Year past the last defined → falls back to the latest defined (2026)
+  // Year past the last defined → falls back to the latest defined (2027)
   const future = getTaxParams(2099);
-  assert.equal(future.fallback.usedYear, 2026);
+  assert.equal(future.fallback.usedYear, 2027);
   assert.equal(future.fallback.requestedYear, 2099);
 
   // Year before any defined → also uses newest defined overall
-  assert.equal(getTaxParams(2000).fallback.usedYear, 2026);
+  assert.equal(getTaxParams(2000).fallback.usedYear, 2027);
 });
 
-test('generateS04: upper-band chargeable income (2023 params)', async () => {
+test('generateS04: actual expenses only (no 20% standard deduction), 6% SE NIS, 3% SE NHT, 2.25% post-NIS EdTax (2023)', async () => {
   const r = await generateS04({
     year: 2023,
     apiKey: null,
     manualData: { businessIncome: 10_000_000 },
   });
 
+  assert.equal(r.income.selfEmployedGrossIncome, 10_000_000);
   assert.equal(r.income.grossIncome, 10_000_000);
-  assert.equal(r.deductions.allowableBusinessExpenses, 2_000_000);   // 20% standard
-  assert.equal(r.statutoryIncome, 8_000_000);
-  assert.equal(r.chargeableIncome, 6_349_904);                       // 8M - 1,500,096 - 150,000
-  assert.equal(r.tax.incomeTax, 1_604_971.2);                        // band1*.25 + excess*.30
-  assert.equal(r.contributions.nis, 150_000);                        // min(10M,5M)*.03
-  assert.equal(r.contributions.nht, 200_000);                        // 10M*.02
-  assert.equal(r.contributions.educationTax, 180_000);               // 8M*.0225
-  assert.equal(r.totalTaxPayable, 2_134_971.2);
+  assert.equal(r.deductions.allowableBusinessExpenses, 0);          // NO 20% standard deduction
+  assert.equal(r.deductions.actualExpenses, 0);
+  assert.equal(r.deductions.methodUsed, 'Actual');
+  assert.equal(r.deductions.standardDeduction, undefined);
+  assert.equal(r.selfEmployedNetProfit, 10_000_000);
+  assert.equal(r.contributions.nis, 300_000);                       // min(10M, 5M) * 6%
+  assert.equal(r.contributions.nht, 300_000);                       // 10M * 3%
+  assert.equal(r.selfEmployedStatutoryIncome, 9_700_000);           // 10M - 300k SE NIS
+  assert.equal(r.statutoryIncome, 9_700_000);
+  assert.equal(r.contributions.educationTax, 218_250);              // 9.7M * 2.25% (post-NIS)
+  assert.equal(r.chargeableIncome, 8_199_904);                      // 9.7M - 1,500,096
+  // 25% on (6M - 1,500,096) = 1,124,976 + 30% on (9.7M - 6M) = 1,110,000
+  assert.equal(r.tax.totalIncomeTaxLiability, 2_234_976);
+  assert.equal(r.tax.incomeTax, 2_234_976);
+  assert.equal(r.tax.incomeTaxRefundable, 0);
+  assert.equal(r.totalTaxPayable, 3_053_226);
 });
 
-test('generateS04: income below threshold yields zero income tax', async () => {
+test('generateS04: income below threshold yields zero income tax, SE contributions still apply', async () => {
   const r = await generateS04({
     year: 2023,
     apiKey: null,
     manualData: { businessIncome: 1_000_000 },
   });
 
+  assert.equal(r.contributions.nis, 60_000);                        // 1M * 6%
+  assert.equal(r.contributions.nht, 30_000);                        // 1M * 3%
+  assert.equal(r.statutoryIncome, 940_000);                         // 1M - 60k
+  assert.equal(r.contributions.educationTax, 21_150);               // 940k * 2.25%
   assert.equal(r.chargeableIncome, 0);
   assert.equal(r.tax.incomeTax, 0);
-  assert.equal(r.contributions.nis, 30_000);            // 1M*.03
-  assert.equal(r.contributions.nht, 20_000);            // 1M*.02
-  assert.equal(r.contributions.educationTax, 18_000);   // 800k*.0225
-  assert.equal(r.totalTaxPayable, 68_000);
+  assert.equal(r.totalTaxPayable, 111_150);
 });
 
-test('generateS04: P24 employment income with withholding credits (2024)', async () => {
+test('generateS04: 30% income tax bracket triggers at JMD 6,000,000 STATUTORY income (exact boundary at 6M and 8M)', async () => {
+  // 2026 personalThreshold = 1,876,614; NIS capped at 300k for SE net >= 5M.
+  // So businessIncome 6,300,000 → statutory = 6,000,000 exactly (0 at 30%).
+  const atSixM = await generateS04({
+    year: 2026,
+    apiKey: null,
+    manualData: { businessIncome: 6_300_000 },
+  });
+  assert.equal(atSixM.statutoryIncome, 6_000_000);
+  assert.equal(atSixM.chargeableIncome, 4_123_386);                 // 6M - 1,876,614
+  assert.equal(atSixM.tax.incomeTax, 1_030_846.5);                  // 4,123,386 * 25%
+
+  // $1 over $6M statutory income is taxed at 30%
+  const overSixM = await generateS04({
+    year: 2026,
+    apiKey: null,
+    manualData: { businessIncome: 6_300_001 },
+  });
+  assert.equal(overSixM.statutoryIncome, 6_000_001);
+  assert.equal(overSixM.tax.incomeTax, 1_030_846.8);                // +0.30
+
+  // $8M statutory income: $4,123,386 @ 25% + $2,000,000 @ 30%
+  const atEightM = await generateS04({
+    year: 2026,
+    apiKey: null,
+    manualData: { businessIncome: 8_300_000 },
+  });
+  assert.equal(atEightM.statutoryIncome, 8_000_000);
+  assert.equal(atEightM.chargeableIncome, 6_123_386);
+  assert.equal(atEightM.tax.incomeTax, 1_630_846.5);                // 1,030,846.50 + 600,000
+});
+
+test('generateS04: mixed P24 (< $5M) + SE — remaining NIS headroom taxed at 6%, NHT/EdTax on SE only (2024)', async () => {
   const r = await generateS04({
     year: 2024,
     apiKey: null,
-    manualData: { businessIncome: 4_000_000 },
+    manualData: { businessIncome: 4_000_000, additionalExpenses: 500_000 },
     p24Totals: {
       grossEmoluments: 3_000_000, nisDeducted: 90_000, nhtDeducted: 60_000,
-      edTaxDeducted: 67_500, payeDeducted: 200_000, entryCount: 12,
+      edTaxDeducted: 65_475, payeDeducted: 315_000, entryCount: 12, employerCount: 1, overlappingMonths: [],
     },
   });
 
-  assert.equal(r.income.grossIncome, 7_000_000);          // 4M business + 3M employment
-  assert.equal(r.statutoryIncome, 5_600_000);             // 7M - 20% standard
-  assert.equal(r.chargeableIncome, 3_799_910);            // 5.6M - 1,650,090 - 150,000
-  assert.equal(r.tax.incomeTax, 749_977.5);               // 949,977.50 liability - 200,000 PAYE
-  assert.equal(r.contributions.nis, 60_000);              // 150,000 liability - 90,000 withheld
-  assert.equal(r.contributions.nht, 80_000);              // 140,000 - 60,000
-  assert.equal(r.contributions.educationTax, 58_500);     // 126,000 - 67,500
-  assert.equal(r.totalTaxPayable, 948_477.5);
-  assert.equal(r.p24.totalGrossLiability, 1_365_977.5);
+  assert.equal(r.income.selfEmployedGrossIncome, 4_000_000);
+  assert.equal(r.income.employmentIncome, 3_000_000);
+  assert.equal(r.income.grossIncome, 7_000_000);
+  assert.equal(r.selfEmployedNetProfit, 3_500_000);
+  // Shared $5M NIS ceiling: P24 used $3M → $2M headroom left → 6% = $120,000
+  assert.equal(r.contributions.nis, 120_000);
+  // NHT: 3% on SE net profit only (P24 excluded)
+  assert.equal(r.contributions.nht, 105_000);
+  // SE Statutory: 3.5M - 120k = 3,380,000; EdTax: 2.25% = 76,050
+  assert.equal(r.selfEmployedStatutoryIncome, 3_380_000);
+  assert.equal(r.contributions.educationTax, 76_050);
+  // P24 Statutory: 3M - 90k = 2,910,000; Combined: 6,290,000
+  assert.equal(r.statutoryIncome, 6_290_000);
+  assert.equal(r.chargeableIncome, 4_639_910);                      // 6,290,000 - 1,650,090
+  // Income Tax: (6M - 1,650,090)*25% + 290k*30% = 1,087,477.50 + 87,000 = 1,174,477.50
+  assert.equal(r.tax.totalIncomeTaxLiability, 1_174_477.5);
+  assert.equal(r.tax.incomeTax, 859_477.5);                         // 1,174,477.50 - 315,000 PAYE
+  assert.equal(r.tax.incomeTaxRefundable, 0);
+  assert.equal(r.totalTaxPayable, 1_160_527.5);                     // 859,477.50 + 120k + 105k + 76,050
+  assert.equal(r.p24.effectiveNisDeducted, 90_000);
+  assert.equal(r.p24.nisOverpayment, 0);
+});
+
+test('generateS04: overlapping P24s (>= $5M) — zero SE NIS, NIS overpayment > $150k flagged (not credited), overlapping warning', async () => {
+  // Worked example from TAJ S04 spec (2026, T = 1,876,614)
+  const r = await generateS04({
+    year: 2026,
+    apiKey: null,
+    manualData: { businessIncome: 2_000_000, additionalExpenses: 500_000 },
+    p24Totals: {
+      grossEmoluments: 6_000_000,
+      nisDeducted: 180_000,          // $30,000 over $150,000 employee max!
+      nhtDeducted: 120_000,
+      edTaxDeducted: 130_950,
+      payeDeducted: 550_000,         // under-withheld due to overlapping thresholds
+      entryCount: 24,
+      employerCount: 2,
+      overlappingMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    },
+  });
+
+  assert.equal(r.contributions.nis, 0);                             // P24 exhausted $5M ceiling
+  assert.equal(r.p24.effectiveNisDeducted, 150_000);
+  assert.equal(r.p24.nisOverpayment, 30_000);                       // MLSS/TAJ refund, NOT Income Tax credit
+  assert.equal(r.p24.employerCount, 2);
+  assert.deepEqual(r.p24.overlappingMonths, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.equal(r.contributions.nht, 45_000);                        // 1.5M * 3%
+  assert.equal(r.contributions.educationTax, 33_750);               // 1.5M * 2.25%
+  // Combined statutory: (6M - 150k effective NIS) + 1.5M = 7,350,000
+  assert.equal(r.statutoryIncome, 7_350_000);
+  // Income Tax: (6M - 1,876,614)*25% + 1,350,000*30% = 1,030,846.50 + 405,000 = 1,435,846.50
+  assert.equal(r.tax.totalIncomeTaxLiability, 1_435_846.5);
+  assert.equal(r.tax.incomeTax, 885_846.5);                         // 1,435,846.50 - 550,000 (NO $30k NIS credit!)
+  assert.equal(r.totalTaxPayable, 964_596.5);
+  assert.ok(r.notes.some(n => /Overlapping P24 employers/i.test(n)));
+  assert.ok(r.notes.some(n => /NIS Overpayment/i.test(n) && /MLSS/i.test(n)));
+});
+
+test('generateS04: P24 Approved Pension reduces P24 statutory income and Income Tax', async () => {
+  const baseP24 = {
+    grossEmoluments: 4_000_000, nisDeducted: 120_000, nhtDeducted: 80_000,
+    edTaxDeducted: 87_300, payeDeducted: 500_000, entryCount: 12,
+  };
+  const withoutPension = await generateS04({
+    year: 2026, apiKey: null, manualData: {}, p24Totals: baseP24,
+  });
+  const withPension = await generateS04({
+    year: 2026, apiKey: null, manualData: {},
+    p24Totals: { ...baseP24, pensionDeducted: 200_000 },
+  });
+
+  assert.equal(withPension.p24.pensionDeducted, 200_000);
+  assert.equal(withoutPension.statutoryIncome - withPension.statutoryIncome, 200_000);
+  assert.equal(withoutPension.chargeableIncome - withPension.chargeableIncome, 200_000);
+  assert.equal(
+    Math.round((withoutPension.tax.totalIncomeTaxLiability - withPension.tax.totalIncomeTaxLiability) * 100) / 100,
+    50_000,                                                         // 200k * 25%
+  );
+});
+
+test('generateS04: PAYE overpayment surfaces incomeTaxRefundable and updates netIncomeAfterTax', async () => {
+  // 2026 T = 1,876,614; P24 gross 2.5M, NIS 75k → statutory 2,425,000 → chargeable 548,386
+  // Total Income Tax = 548,386 * 25% = 137,096.50; PAYE withheld = 300,000 → refund = 162,903.50
+  const r = await generateS04({
+    year: 2026,
+    apiKey: null,
+    manualData: {},
+    p24Totals: {
+      grossEmoluments: 2_500_000, nisDeducted: 75_000, nhtDeducted: 50_000,
+      edTaxDeducted: 54_562.5, payeDeducted: 300_000, entryCount: 12,
+    },
+  });
+
+  assert.equal(r.tax.totalIncomeTaxLiability, 137_096.5);
+  assert.equal(r.tax.incomeTax, 0);
+  assert.equal(r.tax.incomeTaxRefundable, 162_903.5);
+  assert.equal(r.p24.incomeTaxRefundable, 162_903.5);
+  assert.equal(r.summary.incomeTaxRefundable, 162_903.5);
+  assert.equal(r.totalTaxPayable, 0);
+  // netIncomeAfterTax = 2,500,000 - 0 - 479,562.50 + 162,903.50 = 2,183,341.00
+  assert.equal(r.summary.netIncomeAfterTax, 2_183_341);
+  assert.equal(r.tax.effectiveRate, '5.48%');
+  assert.ok(r.notes.some(n => /Refundable/i.test(n)));
 });
 
 // ─── Loss relief (individuals, S04 loss-claim rule) ─────────────────────────
-// Losses brought forward are USER-ENTERED (official figure from prior S04
-// filings); MiTax computes only the allowable claim: full claim when gross
-// business receipts < $3M, else capped at 50% of net profit before relief.
 
 test('generateS04: no losses entered → lossRelief is null and nothing changes', async () => {
   const r = await generateS04({
@@ -88,43 +232,44 @@ test('generateS04: no losses entered → lossRelief is null and nothing changes'
   assert.equal(r.statutoryIncomeAfterLoss, r.statutoryIncome);
 });
 
-test('generateS04: gross receipts under $3M → losses claimable in full, down to zero statutory income', async () => {
+test('generateS04: gross receipts under $3M → losses claimable in full, down to zero SE statutory income', async () => {
   const r = await generateS04({
     year: 2023,
     apiKey: null,
     manualData: { businessIncome: 2_000_000, lossesBroughtForward: 5_000_000 },
   });
 
-  assert.equal(r.statutoryIncome, 1_600_000);              // 2M − 20% standard
-  assert.equal(r.lossRelief.capApplied, false);            // gross receipts < $3M
-  assert.equal(r.lossRelief.lossApplied, 1_600_000);       // full claim, limited by income
+  // SE net = 2M, SE NIS = 120k (6%), SE statutory pre-loss = 1,880,000
+  assert.equal(r.statutoryIncome, 1_880_000);
+  assert.equal(r.lossRelief.capApplied, false);                     // gross receipts < $3M
+  assert.equal(r.lossRelief.lossApplied, 1_880_000);                // full claim, limited by SE statutory
   assert.equal(r.statutoryIncomeAfterLoss, 0);
-  assert.equal(r.lossRelief.lossCarriedForward, 3_400_000);// 5M − 1.6M
+  assert.equal(r.lossRelief.lossCarriedForward, 3_120_000);         // 5M - 1.88M
   assert.equal(r.chargeableIncome, 0);
   assert.equal(r.tax.incomeTax, 0);
-  // Levies unaffected by loss relief: NIS/NHT on gross, Ed Tax on PRE-loss statutory
-  assert.equal(r.contributions.nis, 60_000);               // 2M × 3%
-  assert.equal(r.contributions.nht, 40_000);               // 2M × 2%
-  assert.equal(r.contributions.educationTax, 36_000);      // 1.6M × 2.25%
-  assert.equal(r.totalTaxPayable, 136_000);
+  // Levies unaffected by loss relief: NIS/NHT on SE net, EdTax on post-NIS PRE-loss statutory
+  assert.equal(r.contributions.nis, 120_000);                       // 2M * 6%
+  assert.equal(r.contributions.nht, 60_000);                        // 2M * 3%
+  assert.equal(r.contributions.educationTax, 42_300);               // 1.88M * 2.25%
+  assert.equal(r.totalTaxPayable, 222_300);
 });
 
-test('generateS04: gross receipts ≥ $3M → claim capped at 50% of net profit before relief', async () => {
+test('generateS04: gross receipts >= $3M → claim capped at 50% of SE statutory income before relief', async () => {
   const r = await generateS04({
     year: 2023,
     apiKey: null,
     manualData: { businessIncome: 10_000_000, lossesBroughtForward: 5_000_000 },
   });
 
-  assert.equal(r.statutoryIncome, 8_000_000);
+  assert.equal(r.statutoryIncome, 9_700_000);
   assert.equal(r.lossRelief.capApplied, true);
-  assert.equal(r.lossRelief.lossApplied, 4_000_000);       // 50% of 8M < 5M available
-  assert.equal(r.statutoryIncomeAfterLoss, 4_000_000);
-  assert.equal(r.lossRelief.lossCarriedForward, 1_000_000);
-  assert.equal(r.chargeableIncome, 2_349_904);             // 4M − 1,500,096 − 150,000
-  assert.equal(r.tax.incomeTax, 587_476);                  // all in the 25% band
-  assert.equal(r.contributions.educationTax, 180_000);     // still 8M × 2.25% (pre-loss)
-  assert.equal(r.totalTaxPayable, 1_117_476);
+  assert.equal(r.lossRelief.lossApplied, 4_850_000);                // 50% of 9.7M < 5M available
+  assert.equal(r.statutoryIncomeAfterLoss, 4_850_000);
+  assert.equal(r.lossRelief.lossCarriedForward, 150_000);
+  assert.equal(r.chargeableIncome, 3_349_904);                      // 4.85M - 1,500,096
+  assert.equal(r.tax.incomeTax, 837_476);                           // all in 25% band (statutory <= 6M)
+  assert.equal(r.contributions.educationTax, 218_250);              // still 9.7M * 2.25% (pre-loss)
+  assert.equal(r.totalTaxPayable, 1_655_726);                       // 837,476 + 300k + 300k + 218,250
 });
 
 test('generateS04: capped claim smaller than the cap → only the available loss is used', async () => {
@@ -133,35 +278,55 @@ test('generateS04: capped claim smaller than the cap → only the available loss
     apiKey: null,
     manualData: { businessIncome: 10_000_000, lossesBroughtForward: 100_000 },
   });
-  assert.equal(r.lossRelief.lossApplied, 100_000);         // min(available, 50% cap)
+  assert.equal(r.lossRelief.lossApplied, 100_000);                  // min(available, 50% cap)
   assert.equal(r.lossRelief.lossCarriedForward, 0);
 });
 
-test('generateS04: current-year net loss is surfaced and added to the carry-forward, never applied', async () => {
+test('generateS04: current-year net loss carries forward and notes ITA s. 13(1)(h) when P24 is present', async () => {
   const r = await generateS04({
     year: 2023,
     apiKey: null,
     manualData: { businessIncome: 1_000_000, additionalExpenses: 1_500_000, lossesBroughtForward: 200_000 },
   });
 
-  assert.equal(r.statutoryIncome, 0);                      // floored, as before
-  assert.equal(r.lossRelief.currentYearLoss, 500_000);     // the pre-floor shortfall
-  assert.equal(r.lossRelief.lossApplied, 0);               // nothing to offset this year
-  assert.equal(r.lossRelief.lossCarriedForward, 700_000);  // 200k unused + 500k new
+  assert.equal(r.selfEmployedNetProfit, 0);
+  assert.equal(r.statutoryIncome, 0);
+  assert.equal(r.lossRelief.currentYearLoss, 500_000);
+  assert.equal(r.lossRelief.lossApplied, 0);
+  assert.equal(r.lossRelief.lossCarriedForward, 700_000);           // 200k unused + 500k new
   assert.equal(r.chargeableIncome, 0);
   assert.equal(r.tax.incomeTax, 0);
+
+  // With P24 employment income: SE floors at 0 conservatively and surfaces ITA s. 13(1)(h) note
+  const mixed = await generateS04({
+    year: 2026,
+    apiKey: null,
+    manualData: { businessIncome: 400_000, additionalExpenses: 700_000 },
+    p24Totals: {
+      grossEmoluments: 3_000_000, nisDeducted: 90_000, nhtDeducted: 60_000,
+      edTaxDeducted: 65_475, payeDeducted: 258_346.5, entryCount: 12,
+    },
+  });
+  assert.equal(mixed.selfEmployedNetProfit, 0);
+  assert.equal(mixed.lossRelief.currentYearLoss, 300_000);
+  assert.equal(mixed.statutoryIncome, 2_910_000);                   // P24 statutory untouched
+  assert.ok(mixed.notes.some(n => /13\(1\)\(h\)/.test(n)));
 });
 
-test('estimateAnnualTax: matches the S04 core on a whole-income case', () => {
-  const { estimateAnnualTax, getTaxParams } = require('../src/tax/s04');
+test('estimateAnnualTax: matches generateS04 core with actual expenses (no 20% deduction)', async () => {
   const { params } = getTaxParams(2023);
-  const est = estimateAnnualTax(10_000_000, params);
-  // Same params/formula as the generateS04 upper-band test above.
-  assert.equal(est.nis, 150_000);
-  assert.equal(est.nht, 200_000);
-  assert.equal(est.edTax, 180_000);
-  assert.equal(est.incomeTax, 1_604_971.2);
-  assert.equal(est.total, 2_134_971.2);
+  const est = estimateAnnualTax(10_000_000, params, 2_000_000);
+  const r = await generateS04({
+    year: 2023,
+    apiKey: null,
+    manualData: { businessIncome: 10_000_000, additionalExpenses: 2_000_000 },
+  });
+
+  assert.equal(est.nis, r.contributions.nis);                       // 300,000
+  assert.equal(est.nht, r.contributions.nht);                       // 240,000 (8M * 3%)
+  assert.equal(est.edTax, r.contributions.educationTax);            // 173,250 (7.7M * 2.25%)
+  assert.equal(est.incomeTax, r.tax.incomeTax);                     // 1,634,976
+  assert.equal(est.total, r.totalTaxPayable);                       // 2,348,226
 });
 
 test('generateS04A: quarterly instalments from a prior filing', () => {
@@ -174,8 +339,25 @@ test('generateS04A: quarterly instalments from a prior filing', () => {
 
   assert.equal(r.priorYear, 2024);
   assert.equal(r.hasPriorFiling, true);
-  assert.equal(r.baseQuarterly, 200_000);               // 800k / 4
+  assert.equal(r.baseQuarterly, 200_000);                           // 800k / 4
   assert.equal(r.quarters.length, 4);
+});
+
+test('generateS04A: no-prior-filing branch uses currentYear params and annualizes currentYtdExpenses', () => {
+  const r = generateS04A({
+    currentYear: 2026,
+    priorYearFiling: null,
+    currentYtdIncome: 3_000_000,
+    currentYtdExpenses: 600_000,
+    todayStr: '2027-01-15',                                         // past year → 12 months elapsed
+  });
+
+  const expected = estimateAnnualTax(3_000_000, getTaxParams(2026).params, 600_000);
+  const sum = Math.round(r.quarters.reduce((a, q) => a + q.recommendedAmount, 0) * 100) / 100;
+  assert.equal(r.hasPriorFiling, false);
+  assert.equal(r.currentYtdExpenses, 600_000);
+  assert.equal(r.annualTrendExpenses, 600_000);
+  assert.equal(sum, expected.total);
 });
 
 test('generateS04A: due dates are valid ISO and lexicographically past-checked', () => {
@@ -186,32 +368,26 @@ test('generateS04A: due dates are valid ISO and lexicographically past-checked',
     todayStr: '2025-07-08',
   });
 
-  // N5: valid YYYY-MM-DD, not the old "2025-03 15-15" Invalid Date.
   assert.deepEqual(r.quarters.map(q => q.dueDate),
     ['2025-03-15', '2025-06-15', '2025-09-15', '2025-12-15']);
   assert.equal(r.quarters[0].dueDateFormatted, 'Mar 15 2025');
   assert.ok(!Number.isNaN(new Date(r.quarters[0].dueDate).getTime()));
-
-  // On 2025-07-08, Q1 (Mar) and Q2 (Jun) are past; Q3/Q4 are not.
   assert.deepEqual(r.quarters.map(q => q.isPast), [true, true, false, false]);
 });
 
 test('generateS04A: monthsElapsed counts the partial current month correctly', () => {
-  // N6: (month-1) + day/daysInMonth, NOT (getMonth()+1) + day/31.
   const mid = generateS04A({
     currentYear: 2025, priorYearFiling: null, currentYtdIncome: 0, todayStr: '2025-07-08',
   });
-  assert.equal(mid.monthsElapsed, 6.26);   // 6 + 8/31
+  assert.equal(mid.monthsElapsed, 6.26);                            // 6 + 8/31
 
   const early = generateS04A({
     currentYear: 2025, priorYearFiling: null, currentYtdIncome: 0, todayStr: '2025-02-01',
   });
-  assert.equal(early.monthsElapsed, 1.04);  // 1 + 1/28
+  assert.equal(early.monthsElapsed, 1.04);                          // 1 + 1/28
 });
 
 test('generateS04A: past year uses a full 12 months elapsed', () => {
-  // N6 coupled bug: a past-year estimate must not divide a (clamped) YTD window
-  // by a fractional month count. currentYear < today's year → 12 months.
   const r = generateS04A({
     currentYear: 2024,
     priorYearFiling: { tax_payable: 800_000, gross_income: 5_000_000 },
@@ -219,32 +395,29 @@ test('generateS04A: past year uses a full 12 months elapsed', () => {
     todayStr: '2026-07-08',
   });
   assert.equal(r.monthsElapsed, 12);
-  assert.equal(r.annualTrendIncome, 6_000_000);   // 6M / 12 * 12, not inflated
+  assert.equal(r.annualTrendIncome, 6_000_000);
 });
 
 test('generateS04A: falls back to prior-year base when income signal is thin', () => {
-  // ≥3 months elapsed but YTD income far below the prior-year pace (likely
-  // incomplete uploads) → keep the base, do NOT ratchet toward $0.
   const r = generateS04A({
     currentYear: 2025,
     priorYearFiling: { tax_payable: 800_000, gross_income: 6_000_000 },
-    currentYtdIncome: 500_000,     // ~6 months, expected ≈ 3,000,000 → coverage ≈ 0.17
+    currentYtdIncome: 500_000,
     todayStr: '2025-07-08',
   });
 
   assert.equal(r.insufficientSignal, true);
   assert.equal(r.useAdjusted, false);
-  assert.equal(r.recommendedQuarterly, r.baseQuarterly);   // 800k / 4 = 200k
+  assert.equal(r.recommendedQuarterly, r.baseQuarterly);
   assert.equal(r.recommendedQuarterly, 200_000);
   assert.ok(r.notes.some(n => /prior-year base/.test(n)));
 });
 
 test('generateS04A: trend still applies once income signal is sufficient', () => {
-  // Coverage ≥ 50% and clearly up vs prior year → adjust upward.
   const r = generateS04A({
     currentYear: 2025,
     priorYearFiling: { tax_payable: 800_000, gross_income: 6_000_000 },
-    currentYtdIncome: 6_000_000,   // ~6 months → annualTrend ≈ 12M, +100% vs prior
+    currentYtdIncome: 6_000_000,
     todayStr: '2025-07-08',
   });
 
@@ -255,35 +428,56 @@ test('generateS04A: trend still applies once income signal is sufficient', () =>
 });
 
 test('generateS04A: four instalments sum exactly to the annual figure', () => {
-  // N24: cents-exact split (Q4 carries the remainder), no float drift.
   const r = generateS04A({
     currentYear: 2026,
     priorYearFiling: { tax_payable: 100_000.10, gross_income: 5_000_000 },
     currentYtdIncome: 0,
-    todayStr: '2026-02-01',   // <3 months → ratio forced to 1 → recommend = prior
+    todayStr: '2026-02-01',
   });
   const recSum  = r.quarters.reduce((a, q) => a + q.recommendedAmount, 0);
   const baseSum = r.quarters.reduce((a, q) => a + q.baseAmount, 0);
   assert.equal(Math.round(recSum  * 100) / 100, 100_000.10);
   assert.equal(Math.round(baseSum * 100) / 100, 100_000.10);
-  assert.equal(r.quarters[3].recommendedAmount, 25_000.04);   // remainder on Q4
+  assert.equal(r.quarters[3].recommendedAmount, 25_000.04);
 });
 
-test('TAX_PARAMS: thresholds are TAJ effective-annual values', () => {
-  // April-1 increases are pro-rated by TAJ into a published effective annual
-  // threshold per year of assessment — these pins guard against regressing to
-  // the raw post-April figures (audit finding N15).
-  assert.equal(TAX_PARAMS[2023].personalThreshold, 1_500_096); // no mid-year change
-  assert.equal(TAX_PARAMS[2024].personalThreshold, 1_650_090); // 1,500,096 Jan–Mar + 1,700,088 Apr–Dec
-  assert.equal(TAX_PARAMS[2025].personalThreshold, 1_774_470); // 1,700,088 Jan–Mar + 1,799,376 Apr–Dec
-  assert.equal(TAX_PARAMS[2026].personalThreshold, 1_876_614); // 1,799,376 Jan–Mar + 1,902,360 Apr–Dec
+test('TAX_PARAMS: thresholds are TAJ effective-annual values (including provisional 2027) and rates are split SE/employee', () => {
+  assert.equal(TAX_PARAMS[2023].personalThreshold, 1_500_096);
+  assert.equal(TAX_PARAMS[2024].personalThreshold, 1_650_090);
+  assert.equal(TAX_PARAMS[2025].personalThreshold, 1_774_470);
+  assert.equal(TAX_PARAMS[2026].personalThreshold, 1_876_614);
+  assert.equal(TAX_PARAMS[2027].personalThreshold, 1_978_212);
+  assert.equal(TAX_PARAMS[2027].provisional, true);
+
+  for (const [yr, p] of Object.entries(TAX_PARAMS)) {
+    assert.equal(p.nisRateSelfEmployed, 0.06, `${yr} nisRateSelfEmployed`);
+    assert.equal(p.nisRateEmployee, 0.03, `${yr} nisRateEmployee`);
+    assert.equal(p.nhtRateSelfEmployed, 0.03, `${yr} nhtRateSelfEmployed`);
+    assert.equal(p.nhtRateEmployee, 0.02, `${yr} nhtRateEmployee`);
+    assert.equal(p.standardDeductionRate, undefined, `${yr} must not define standardDeductionRate`);
+  }
 });
 
-test('taxParamsStatus: fresh when verified after the latest April 1', () => {
-  // 2026 entries are verified 2026-07-08 ≥ 2026-04-01.
+test('taxParamsStatus: fresh in Dec 2026, provisional-stale in Jan 2027', () => {
+  assert.deepEqual(taxParamsStatus('2026-12-15'), { stale: false, reason: null });
   assert.deepEqual(taxParamsStatus('2026-07-08'), { stale: false, reason: null });
-  // Exactly on April 1: that day's window applies and the entries satisfy it.
   assert.equal(taxParamsStatus('2026-04-01').stale, false);
+
+  const p2027 = taxParamsStatus('2027-01-15');
+  assert.equal(p2027.stale, true);
+  assert.match(p2027.reason, /provisional/i);
+  assert.match(p2027.reason, /Technical Advisory/i);
+});
+
+test('generateS04: 2027 provisional params surface provisional warning note', async () => {
+  const r = await generateS04({
+    year: 2027,
+    apiKey: null,
+    manualData: { businessIncome: 3_000_000 },
+  });
+  assert.equal(r.taxParamsFallback, null);
+  assert.equal(r.personalThresholdApplied, 1_978_212);
+  assert.ok(r.notes.some(n => /PROVISIONAL/i.test(n) && /Technical Advisory/i.test(n)));
 });
 
 test('taxParamsStatus: stale when the current year has no entry', () => {
@@ -293,18 +487,14 @@ test('taxParamsStatus: stale when the current year has no entry', () => {
 });
 
 test('taxParamsStatus: stale when nothing was verified since the latest April 1', () => {
-  // Temporarily age every verifiedAt stamp to isolate the freshness branch
-  // from the missing-year branch.
   const saved = Object.values(TAX_PARAMS).map(p => p.verifiedAt);
   try {
     Object.values(TAX_PARAMS).forEach(p => { p.verifiedAt = '2026-03-01'; });
 
-    const r = taxParamsStatus('2026-06-15');   // window = 2026-04-01 → stale
+    const r = taxParamsStatus('2026-06-15');
     assert.equal(r.stale, true);
     assert.match(r.reason, /verified/);
 
-    // Jan–Mar measures against the PRIOR year's April 1 (2025-04-01), so the
-    // same stamps count as fresh.
     assert.equal(taxParamsStatus('2026-03-15').stale, false);
   } finally {
     Object.values(TAX_PARAMS).forEach((p, i) => { p.verifiedAt = saved[i]; });
@@ -321,8 +511,48 @@ test('generateS04: no API key sets a dataWarning and surfaces it in the notes', 
   assert.ok(r.dataWarning, 'dataWarning should be set when not connected');
   assert.match(r.dataWarning, /Not connected/i);
   assert.ok(r.notes.some(n => n.includes(r.dataWarning)), 'warning should appear in report notes');
-
-  // The manual figures still flow through — the warning is about missing
-  // transaction data, not a refusal to compute.
   assert.equal(r.income.grossIncome, 1_000_000);
+});
+
+// ─── P24 aggregation & migration ────────────────────────────────────────────
+
+test('p24.summarizeP24Rows: aggregates pension, normalizes employer names, detects overlapping months', () => {
+  const totals = summarizeP24Rows([
+    { month: 1, employer_name: '  Acme Corp ', gross_emoluments: 300_000, pension_deducted: 15_000, nis_deducted: 9_000, nht_deducted: 6_000, ed_tax_deducted: 6_210, paye_deducted: 30_000, net_pay: 233_790 },
+    // Second pay slip same normalized employer in month 1 → NOT overlapping
+    { month: 1, employer_name: 'acme corp',    gross_emoluments: 50_000,  pension_deducted: 0,      nis_deducted: 1_500, nht_deducted: 1_000, ed_tax_deducted: 1_091.25, paye_deducted: 5_000, net_pay: 41_408.75 },
+    // Different employer in month 5 + month 2 (unsorted input) → overlappingMonths = [2, 5]
+    { month: 5, employer_name: 'Acme Corp',    gross_emoluments: 300_000, pension_deducted: 15_000, nis_deducted: 9_000, nht_deducted: 6_000, ed_tax_deducted: 6_210, paye_deducted: 30_000, net_pay: 233_790 },
+    { month: 5, employer_name: 'Beta Ltd',     gross_emoluments: 200_000, pension_deducted: 10_000, nis_deducted: 6_000, nht_deducted: 4_000, ed_tax_deducted: 4_140, paye_deducted: 10_000, net_pay: 165_860 },
+    { month: 2, employer_name: 'ACME CORP',    gross_emoluments: 300_000, pension_deducted: 15_000, nis_deducted: 9_000, nht_deducted: 6_000, ed_tax_deducted: 6_210, paye_deducted: 30_000, net_pay: 233_790 },
+    { month: 2, employer_name: ' beta ltd ',   gross_emoluments: 200_000, pension_deducted: 10_000, nis_deducted: 6_000, nht_deducted: 4_000, ed_tax_deducted: 4_140, paye_deducted: 10_000, net_pay: 165_860 },
+  ]);
+
+  assert.equal(totals.entryCount, 6);
+  assert.equal(totals.employerCount, 2);
+  assert.deepEqual(totals.overlappingMonths, [2, 5]);
+  assert.equal(totals.grossEmoluments, 1_350_000);
+  assert.equal(totals.pensionDeducted, 65_000);
+  assert.equal(totals.nisDeducted, 40_500);
+  assert.equal(totals.payeDeducted, 115_000);
+});
+
+test('p24.migrateSchema: idempotently adds pension_deducted column only when missing', () => {
+  const cols = [{ name: 'id' }, { name: 'gross_emoluments' }];
+  const executed = [];
+  const mockDb = {
+    prepare: () => ({ all: () => cols }),
+    exec: (sql) => {
+      executed.push(sql);
+      if (/ADD COLUMN pension_deducted/i.test(sql)) cols.push({ name: 'pension_deducted' });
+    },
+  };
+
+  migrateSchema(mockDb);
+  assert.equal(executed.length, 1);
+  assert.match(executed[0], /ALTER TABLE p24_entries ADD COLUMN pension_deducted REAL DEFAULT 0/i);
+
+  // Second run is a no-op
+  migrateSchema(mockDb);
+  assert.equal(executed.length, 1);
 });

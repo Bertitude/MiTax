@@ -160,3 +160,38 @@ test('S04_CATEGORY_PACK: income categories carry is_income, Transfers is exclude
   const valid = ['income:business', 'income:foreign', 'income:investment', 'income:rental', 'income:other', 'expense', 'ignore'];
   assert.ok(S04_CATEGORY_PACK.every(c => valid.includes(c.mapping)));
 });
+
+test('buildMonthlyBreakdown: uses classify(tx) — skips transfers/ignored/unclassified and nets reversals & refunds', async () => {
+  const r = await generateS04({
+    year: 2024,
+    apiKey: null,
+    transactions: [
+      // Month 2 (Feb): 100k income - 15k reversal = 85k; 20k expense - 5k refund = 15k; net = 70k
+      { date: '2024-02-05', amount:  100_000, category_id: 1, category_name: 'Business Income', payee: 'CLIENT A' },
+      { date: '2024-02-12', amount:  -15_000, category_id: 1, category_name: 'Business Income', payee: 'CLIENT A REFUND' },
+      { date: '2024-02-15', amount:  -20_000, category_id: 2, category_name: 'Office Supplies', payee: 'STAPLES' },
+      { date: '2024-02-20', amount:    5_000, category_id: 2, category_name: 'Office Supplies', payee: 'STAPLES RETURN' },
+      // Excluded transfer, unclassified credit, and user-ignored category — must all be skipped
+      { date: '2024-02-22', amount:  500_000, category_id: 3, category_name: 'Transfers', payee: 'FROM SAVINGS' },
+      { date: '2024-02-25', amount:   40_000, category_id: 4, category_name: 'Weird Stuff', payee: 'MYSTERY CREDIT' },
+      { date: '2024-02-26', amount:  -12_000, category_id: 5, category_name: 'Personal', payee: 'IGNORED' },
+      // Month 3 (Mar): refund larger than expense in month → floored at 0 (never negative)
+      { date: '2024-03-04', amount:    8_000, category_id: 2, category_name: 'Office Supplies', payee: 'PRIOR MONTH RETURN' },
+      { date: '2024-03-10', amount:   -5_000, category_id: 1, category_name: 'Business Income', payee: 'PRIOR MONTH REVERSAL' },
+    ],
+    categories: [...CATS, { id: 5, name: 'Personal' }],
+    userCategoryMappings: { 5: { ignore: true } },
+  });
+
+  const feb = r.monthlyBreakdown[1];
+  assert.equal(feb.month, 2);
+  assert.equal(feb.income, 85_000);
+  assert.equal(feb.expenses, 15_000);
+  assert.equal(feb.net, 70_000);
+
+  const mar = r.monthlyBreakdown[2];
+  assert.equal(mar.month, 3);
+  assert.equal(mar.income, 0);
+  assert.equal(mar.expenses, 0);
+  assert.equal(mar.net, 0);
+});
