@@ -19,6 +19,7 @@ const unfcuParser = require('./unfcu');
 const jnParser = require('./jn');
 const genericParser = require('./generic');
 const txlistParser  = require('./txlist');
+const xlsxReader    = require('./xlsx');
 
 const INSTITUTION_PATTERNS = [
   // UNFCU must come before NCB: UNFCU statements contain ATM descriptions
@@ -37,11 +38,14 @@ const INSTITUTION_PATTERNS = [
 ];
 
 /**
- * Detect file type (PDF, CSV)
+ * Detect file type (PDF, CSV, XLSX, legacy XLS)
  */
 function detectFileType(filePath) {
   const ext = path.extname(filePath).toLowerCase();
-  return ext === '.csv' ? 'csv' : 'pdf';
+  if (ext === '.csv')  return 'csv';
+  if (ext === '.xlsx') return 'xlsx';
+  if (ext === '.xls')  return 'xls';
+  return 'pdf';
 }
 
 /**
@@ -52,7 +56,17 @@ async function parseStatement(filePath, options = {}) {
   const fileType = detectFileType(filePath);
 
   if (fileType === 'csv') {
-    return validateResult(parseCSV(filePath));
+    return validateResult(parseCSV(filePath, options));
+  }
+
+  if (fileType === 'xlsx') {
+    return validateResult(parseXlsx(filePath, options));
+  }
+
+  if (fileType === 'xls') {
+    throw new Error(
+      'Legacy .xls files are not supported. Please save the spreadsheet as an unprotected .xlsx or .csv file and try again.'
+    );
   }
 
   // PDF path
@@ -184,14 +198,101 @@ function validateResult(resultOrArray) {
 }
 
 /**
+ * Parse an Excel (.xlsx) bank statement export.
+ * Supports multi-row preambles above the header row, separate Debit/Credit
+ * columns or signed Amount columns, shared/inline strings, sparse cells,
+ * and Excel serial dates (1900 & 1904 systems).
+ */
+function parseXlsx(filePath, options = {}) {
+  const { rows, numericFlags, sheetName, date1904 } = xlsxReader.readXlsxFile(filePath);
+
+  if (!rows.length) {
+    const institution = options.institution || 'XLSX Import';
+    return {
+      institution,
+      accountType: 'xlsx-import',
+      accountName: options.accountName || institution,
+      currency: options.currency || 'JMD',
+      period: derivePeriodFromTransactions([]),
+      transactions: [],
+      warnings: ['Spreadsheet contains no rows.'],
+    };
+  }
+
+  const headerInfo = xlsxReader.findHeaderRow(rows);
+  const preambleRows = headerInfo ? rows.slice(0, headerInfo.headerIndex) : rows.slice(0, 25);
+  const preamble = xlsxReader.extractPreambleMetadata(preambleRows);
+
+  const institution = guessInstitutionFromXlsx(
+    preamble.preambleText,
+    headerInfo ? headerInfo.headers : [],
+    sheetName,
+    options
+  );
+  const currency = (
+    options.currency ||
+    (headerInfo && headerInfo.detectedCurrency) ||
+    preamble.currency ||
+    'JMD'
+  ).toUpperCase();
+  const accountName = options.accountName ||
+    preamble.accountName ||
+    (sheetName && !/^sheet\d*$/i.test(sheetName) ? sheetName : institution);
+
+  if (!headerInfo) {
+    return {
+      institution,
+      accountType: 'xlsx-import',
+      accountName,
+      currency,
+      period: derivePeriodFromTransactions([]),
+      transactions: [],
+      warnings: ['Could not locate a transaction header row (expected a Date column and an Amount, Debit, or Credit column).'],
+    };
+  }
+
+  const transactions = [];
+  let dropped = 0;
+
+  for (let i = headerInfo.headerIndex + 1; i < rows.length; i++) {
+    if (xlsxReader.isRowEmpty(rows[i])) continue;
+    const row = xlsxReader.buildNormalizedRow(rows[i], numericFlags[i], headerInfo, date1904);
+    const tx = normalizeCSVRow(row, currency);
+    if (tx) transactions.push(tx);
+    else dropped++;
+  }
+
+  const period = derivePeriodFromTransactions(transactions.filter(t => isValidISODate(t.date)));
+  const warnings = dropped ? [`Skipped ${dropped} spreadsheet row(s) with no usable date/amount.`] : [];
+
+  // NB: no applySignConvention here — normalizeCSVRow already returns amounts in
+  // the user-facing convention (positive = income/credit, negative = debit).
+  return { institution, accountType: 'xlsx-import', accountName, currency, period, transactions, warnings };
+}
+
+function guessInstitutionFromXlsx(preambleText, headers, sheetName, options = {}) {
+  if (options.institution) return options.institution;
+  const searchText = [preambleText, sheetName].filter(Boolean).join('\n');
+  if (searchText) {
+    for (const inst of INSTITUTION_PATTERNS) {
+      if (inst.regex.test(searchText)) return inst.name;
+    }
+  }
+  const fromHeaders = guessInstitutionFromCSV(headers || []);
+  if (fromHeaders !== 'CSV Import') return fromHeaders;
+  return 'XLSX Import';
+}
+
+/**
  * Parse a CSV file (LunchMoney-like or bank export)
  */
-function parseCSV(filePath) {
+function parseCSV(filePath, options = {}) {
   const content = fs.readFileSync(filePath, 'utf8');
   const records = splitCSVRecords(content);   // quote-aware: a quoted field may span newlines
-  if (records.length < 2) return { institution: 'CSV Import', transactions: [], warnings: ['CSV has no data rows.'] };
+  if (records.length < 2) return { institution: options.institution || 'CSV Import', transactions: [], warnings: ['CSV has no data rows.'] };
 
   const headers = splitCSVLine(records[0]).map(h => h.trim().toLowerCase());
+  const defaultCurrency = options.currency || 'JMD';
   const transactions = [];
   let dropped = 0;
 
@@ -201,18 +302,18 @@ function parseCSV(filePath) {
     const row = {};
     headers.forEach((h, idx) => { row[h] = (cols[idx] || '').trim(); });
 
-    const tx = normalizeCSVRow(row);
+    const tx = normalizeCSVRow(row, defaultCurrency);
     if (tx) transactions.push(tx); else dropped++;
   }
 
-  const institution = guessInstitutionFromCSV(headers);
+  const institution = options.institution || guessInstitutionFromCSV(headers);
   const period = derivePeriodFromTransactions(transactions);
   const warnings = dropped ? [`Skipped ${dropped} CSV row(s) with no usable date/amount.`] : [];
 
   // NB: no applySignConvention here — normalizeCSVRow already returns amounts in
   // the user-facing convention (positive = income/credit). Negating again would
   // double-flip a LunchMoney-style signed CSV.
-  return { institution, accountType: 'csv-import', accountName: institution, currency: 'JMD', period, transactions, warnings };
+  return { institution, accountType: 'csv-import', accountName: options.accountName || institution, currency: defaultCurrency, period, transactions, warnings };
 }
 
 /**
@@ -281,10 +382,10 @@ function splitCSVLine(line) {
   return result;
 }
 
-function normalizeCSVRow(row) {
+function normalizeCSVRow(row, defaultCurrency = 'JMD') {
   const dateStr  = row['date'] || row['transaction date'] || row['value date'] || '';
   const payee    = row['payee'] || row['description'] || row['merchant'] || row['narration'] || '';
-  const currency = row['currency'] || 'JMD';
+  const currency = (row['currency'] || defaultCurrency || 'JMD').trim().toUpperCase() || 'JMD';
   const notes    = row['notes'] || row['memo'] || row['reference'] || '';
   if (!dateStr) return null;
 
@@ -330,6 +431,6 @@ function guessInstitutionFromCSV(headers) {
 }
 
 module.exports = {
-  parseStatement, validateResult, normalizeDate, derivePeriodFromTransactions,
+  parseStatement, detectFileType, validateResult, normalizeDate, derivePeriodFromTransactions,
   listFormats, listInstitutions, suggestFormat,
 };
