@@ -15,8 +15,6 @@
 
 'use strict';
 
-const { resolveTxAmount } = require('./lunchmoney');
-
 const BALANCE_RE = /\b(beginning\s+balance|opening\s+balance|ending\s+balance|closing\s+balance|balance\s+forward|balance\s+brought\s+forward|balance\s+carried\s+forward)\b/i;
 
 function normPayee(s) {
@@ -57,6 +55,7 @@ function reconcile(parsedTxs, lmTxs, balanceSentinels = []) {
 
   for (const lmTx of sortedLm) {
     const lmAmt = parseFloat(lmTx.amount);
+    if (!Number.isFinite(lmAmt)) continue;
     const payee = lmTx.payee || lmTx.original_name || '';
 
     if (BALANCE_RE.test(payee)) {
@@ -137,12 +136,14 @@ function classifyImportRows(parsedRows, lmTxs) {
   // LM transactions bucketed by date|abs → [{ id, amount, np }], sorted for
   // deterministic pairing regardless of API ordering.
   const buckets = new Map();
-  // Exclude rows with no valid `amount` BEFORE resolving — resolveTxAmount
-  // returns 0 for both a genuinely-zero amount and an unparseable one, so
-  // filtering on its output can't tell "no amount at all" from "zero".
+  // Compare in the transaction's NATIVE currency (`parseFloat(tx.amount)`
+  // after v2 sign normalization), matching reconcile() above. Using
+  // `resolveTxAmount(tx)` here converted foreign-currency accounts (USD Wise,
+  // PayPal, Stripe, UNFCU) into the budget's base currency (JMD `to_base`),
+  // breaking duplicate and sign-flip detection against native-currency rows.
   const prepared = (lmTxs || [])
     .filter(tx => tx && tx.date && Number.isFinite(parseFloat(tx.amount)))
-    .map(tx => ({ id: tx.id, amount: resolveTxAmount(tx), date: tx.date, np: normPayee(tx.payee || tx.original_name) }))
+    .map(tx => ({ id: tx.id, amount: parseFloat(tx.amount), date: tx.date, np: normPayee(tx.payee || tx.original_name) }))
     .sort((a, b) => a.np.localeCompare(b.np) || signOf(a.amount) - signOf(b.amount) || (a.id || 0) - (b.id || 0));
   for (const t of prepared) {
     const key = amtKey(t.date, t.amount);

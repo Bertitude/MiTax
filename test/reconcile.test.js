@@ -152,19 +152,66 @@ test('classifyImportRows: rows without a usable date/amount are new', () => {
   assert.equal(r[1].lmId, 9);
 });
 
-test('classifyImportRows: sign comes from `amount`, magnitude from `to_base` — to_base never overrides the sign', () => {
-  // to_base does not reliably honor debit_as_negative and can carry the
-  // account's native/opposite sign convention; `amount` is the field that
-  // honors our request, so it alone determines credit/debit classification.
-  // Here amount says +100 (credit) while to_base says -100 (looks like a
-  // debit) — the row must be treated as a CREDIT of magnitude 100, i.e. a
-  // signflip against a parsed debit of -100, NOT a same-sign duplicate.
+test('classifyImportRows: compares native `amount` (ignoring `to_base` sign disagreements)', () => {
+  // `amount` is already normalized to MiTax's signed convention (- debit, + credit).
+  // `to_base` (budget primary currency, e.g. JMD) must never override either the
+  // sign or the native-currency magnitude during import matching.
   const rows = [{ date: '2024-07-01', amount: -100, payee: 'FX SHOP' }];
   const lmTxs = [{ id: 9, date: '2024-07-01', amount: 100, to_base: -100, payee: 'FX SHOP' }];
   const r = classifyImportRows(rows, lmTxs);
   assert.equal(r[0].status, 'signflip');
   assert.equal(r[0].lmId, 9);
-  assert.equal(r[0].lmAmount, 100);   // magnitude from to_base, sign from amount
+  assert.equal(r[0].lmAmount, 100);
+});
+
+test('classifyImportRows: foreign-currency USD statements match native `amount`, not JMD `to_base` (Wise/PayPal/Stripe/UNFCU)', () => {
+  // Primary currency in LunchMoney is JMD (~157 JMD/USD), while the imported
+  // statement is in USD. Comparing against `to_base` (-7850 JMD) instead of
+  // native `amount` (-50 USD) previously broke duplicate & sign-flip detection
+  // for every foreign-currency statement.
+  const rows = [
+    { date: '2024-08-01', amount: -50.00,  currency: 'USD', payee: 'WISE FEE' },
+    { date: '2024-08-02', amount:  250.00, currency: 'USD', payee: 'STRIPE PAYOUT' },
+    { date: '2024-08-03', amount: -75.00,  currency: 'USD', payee: 'PAYPAL HOSTING' },
+    { date: '2024-08-04', amount: -100.00, currency: 'USD', payee: 'UNFCU NEW CHARGE' },
+  ];
+  const lmTxs = [
+    // Exact USD expense duplicate (to_base is -7850 JMD)
+    { id: 101, date: '2024-08-01', amount: '-50.0000',  currency: 'usd', to_base: -7850.00,  payee: 'WISE FEE' },
+    // Exact USD income duplicate (to_base is +39250 JMD)
+    { id: 102, date: '2024-08-02', amount: '250.0000',  currency: 'usd', to_base: 39250.00,  payee: 'STRIPE PAYOUT' },
+    // Sign-flipped USD expense (stored as +75 USD in LM; to_base disagrees in both magnitude and sign)
+    { id: 103, date: '2024-08-03', amount: '75.0000',   currency: 'usd', to_base: -11775.00, payee: 'PAYPAL HOSTING' },
+    // Unrelated tiny USD row whose JMD to_base happens to be -100.00 — must NOT falsely match the -100 USD row!
+    { id: 104, date: '2024-08-04', amount: '-0.6400',   currency: 'usd', to_base: -100.00,   payee: 'UNFCU NEW CHARGE' },
+  ];
+
+  const r = classifyImportRows(rows, lmTxs);
+  assert.deepEqual(r.map(c => c.status), ['duplicate', 'duplicate', 'signflip', 'new']);
+  assert.equal(r[0].lmId, 101);
+  assert.equal(r[0].lmAmount, -50);
+  assert.equal(r[1].lmId, 102);
+  assert.equal(r[1].lmAmount, 250);
+  assert.equal(r[2].lmId, 103);
+  assert.equal(r[2].lmAmount, 75);
+});
+
+test('reconcile: foreign-currency USD statements compare native `amount` and ignore malformed LM amounts', () => {
+  const parsed = [
+    { date: '2024-09-01', amount: -40.00, currency: 'USD', payee: 'WISE TRANSFER' },
+    { date: '2024-09-02', amount:  120.00, currency: 'USD', payee: 'PAYPAL CLIENT' },
+  ];
+  const lmTxs = [
+    { id: 201, date: '2024-09-01', amount: '-40.0000', currency: 'usd', to_base: -6280, payee: 'WISE TRANSFER' },
+    { id: 202, date: '2024-09-02', amount: '-120.0000', currency: 'usd', to_base: -18840, payee: 'PAYPAL CLIENT' }, // flipped
+    { id: 203, date: '2024-09-02', amount: 'bad', currency: 'usd', to_base: 18840, payee: 'MALFORMED' },
+  ];
+  const r = reconcile(parsed, lmTxs, []);
+  assert.equal(r.signMismatches.length, 1);
+  assert.equal(r.signMismatches[0].lmId, 202);
+  assert.equal(r.signMismatches[0].lmAmount, -120);
+  assert.equal(r.signMismatches[0].parsedAmount, 120);
+  assert.equal(r.missingInLM.length, 0);
 });
 
 test('classifyImportRows: a row whose `amount` is unparseable is excluded even with a valid to_base', () => {

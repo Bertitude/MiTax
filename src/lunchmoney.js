@@ -1,11 +1,38 @@
 /**
- * LunchMoney API Client
- * Docs: https://lunchmoney.dev
+ * LunchMoney API v2 Client
+ * Docs: https://lunchmoney.dev (OpenAPI: https://api.lunchmoney.dev/v2)
+ *
+ * Sign-convention adapter boundary:
+ *   LunchMoney API v2 uses the standard bank-ledger / accounting convention
+ *   and removed the v1 `debit_as_negative` parameter:
+ *     - API v2: positive (+) = debit / expense / outflow
+ *               negative (-) = credit / income / inflow
+ *   MiTax (parsers, reconcile, S04 tax engine, dashboard, renderer) uses the
+ *   cash-flow convention everywhere:
+ *     - MiTax:  negative (-) = debit / expense / outflow
+ *               positive (+) = credit / income / inflow
+ *   Every transaction crossing this module is normalized at the boundary:
+ *     - Inbound  (GET /transactions, GET /transactions/:id, PUT response):
+ *       `normalizeTransaction()` negates `amount` and `to_base` into MiTax's
+ *       convention and aliases v2 `manual_account_id` → `asset_id` for
+ *       backward compatibility with callers.
+ *     - Outbound (POST /transactions, PUT /transactions/:id):
+ *       `toLmV2Amount()` negates MiTax `amount` into v2's ledger convention,
+ *       maps `assetId` / `asset_id` → `manual_account_id` (integer), and uses
+ *       v2's `status` enum (`'reviewed'` | `'unreviewed'`).
+ *
+ * Other v1 → v2 adapters preserved for backward compatibility:
+ *   - `/assets` → `/manual_accounts` (`type`→`type_name`, `subtype`→`subtype_name`,
+ *     `exclude_from_transactions`→`exclude_transactions`, tagged `source: 'asset'`).
+ *   - `/categories`: v2 returns hierarchical groups with nested `children`;
+ *     `getCategories()` flattens them so every caller sees all subcategories,
+ *     and `createCategory()` reads `data.id` (v2 returns the full object).
+ *   - `/me`: aliases v2 `name`/`email` → `user_name`/`user_email` alongside the
+ *     native v2 keys.
+ *   - `DELETE /transactions/:id`: real v2 deletion returning HTTP 204 No Content.
  */
 
-const fetch = require('node-fetch');
-
-const LM_BASE = 'https://dev.lunchmoney.app/v1';
+const LM_BASE = 'https://api.lunchmoney.dev/v2';
 
 // ─── API Helpers ────────────────────────────────────────────────────────────
 
@@ -15,16 +42,33 @@ const RETRY_BASE_MS = 1000;
 // Per-request timeout so a stalled connection can't hang the UI indefinitely.
 const REQUEST_TIMEOUT_MS = 30000;
 
-// Node-level network errors that are worth retrying — DNS blips (common on
-// Windows / flaky Wi-Fi), TCP resets, connection timeouts, etc. We avoid
-// blanket-retrying all errors so that 4xx responses (which throw via
-// `res.ok` check below) still fail fast.
+// Node-level and undici (built-in fetch) transient network error codes worth
+// retrying — DNS blips (common on Windows / flaky Wi-Fi), TCP resets,
+// connection timeouts, etc. We avoid blanket-retrying all errors so that 4xx
+// responses (which throw via `res.ok` check below) still fail fast.
 const RETRYABLE_NET_CODES = new Set([
   'ENOTFOUND', 'EAI_AGAIN',    // DNS resolution failed / temporarily unavailable
   'ECONNRESET', 'ECONNREFUSED',
   'ETIMEDOUT', 'ESOCKETTIMEDOUT',
   'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH',
+  // Node built-in fetch (undici) transient socket / timeout codes
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_CLOSED',
 ]);
+
+/** Extract an error code from `err` or Node fetch's wrapped `err.cause`. */
+function getErrorCode(err) {
+  if (!err) return null;
+  return err.code || (err.cause && err.cause.code) || null;
+}
+
+/** Combine `err.message` and `err.cause.message` for pattern matching. */
+function getErrorMessage(err) {
+  if (!err) return '';
+  const top = String(err.message || '');
+  const cause = err.cause && err.cause.message ? String(err.cause.message) : '';
+  return cause && !top.includes(cause) ? `${top} (${cause})` : top;
+}
 
 /**
  * Classify a LunchMoney API failure into a short, actionable hint. Every
@@ -36,8 +80,8 @@ const RETRYABLE_NET_CODES = new Set([
 function describeLmFailure(err) {
   if (!err) return null;
   const status = err.status;
-  const code   = err.code;
-  const msg    = String(err.message || '');
+  const code   = getErrorCode(err);
+  const msg    = getErrorMessage(err);
 
   if (status === 401 || status === 403) {
     return 'Your LunchMoney API key may be invalid, expired, or revoked — reconnect it in Settings.';
@@ -69,13 +113,13 @@ function appendFailureHint(err) {
 
 function isRetryableNetworkError(err) {
   if (!err) return false;
-  if (err.code && RETRYABLE_NET_CODES.has(err.code)) return true;
-  // node-fetch wraps underlying network errors in FetchError; the original
-  // code is preserved on `err.code`, but some variants only expose it in the
-  // message. Check the message as a fallback.
-  const msg = String(err.message || '');
-  for (const code of RETRYABLE_NET_CODES) {
-    if (msg.includes(code)) return true;
+  const code = getErrorCode(err);
+  if (code && RETRYABLE_NET_CODES.has(code)) return true;
+  // Built-in fetch (undici) wraps socket errors in TypeError("fetch failed")
+  // with details on `err.cause`; check the combined message as a fallback.
+  const msg = getErrorMessage(err);
+  for (const netCode of RETRYABLE_NET_CODES) {
+    if (msg.includes(netCode)) return true;
   }
   return false;
 }
@@ -83,15 +127,17 @@ function isRetryableNetworkError(err) {
 // A response body stream can fail AFTER headers arrive and connection-phase
 // errors have already passed — the connection closes (proxy/VPN/keep-alive
 // hiccup, server-side timeout on a larger response) mid-read. Node surfaces
-// this as ERR_STREAM_PREMATURE_CLOSE / "Premature close", which is a
-// completely different failure point from isRetryableNetworkError above (that
-// only covers the initial fetch() call) and was previously going unhandled —
-// worse, a naive `.json().catch(() => ({}))` swallowed it into a fake empty
-// success, which is what made real transactions disappear as "no data".
+// this as ERR_STREAM_PREMATURE_CLOSE / "Premature close" / "terminated", which
+// is a completely different failure point from isRetryableNetworkError above
+// (that only covers the initial fetch() call) and was previously going
+// unhandled — worse, a naive `.json().catch(() => ({}))` swallowed it into a
+// fake empty success, which is what made real transactions disappear as "no data".
 function isRetryableBodyError(err) {
   if (!err) return false;
-  if (err.code === 'ERR_STREAM_PREMATURE_CLOSE') return true;
-  if (/premature close/i.test(String(err.message || ''))) return true;
+  const code = getErrorCode(err);
+  if (code === 'ERR_STREAM_PREMATURE_CLOSE') return true;
+  const msg = getErrorMessage(err);
+  if (/premature close|terminated|body timeout/i.test(msg)) return true;
   return isRetryableNetworkError(err);
 }
 
@@ -111,43 +157,64 @@ function parseRetryAfter(value) {
   return null;
 }
 
+/**
+ * Format a LunchMoney v2 error body (`{ message, errors: [{ errMsg }] }`)
+ * or legacy `{ error }` body into a concise human-readable string.
+ */
+function formatLmErrorBody(data, status) {
+  if (!data || typeof data !== 'object') return `HTTP ${status}`;
+  const detailList = Array.isArray(data.errors)
+    ? data.errors
+        .map(e => (typeof e === 'string' ? e : (e && (e.errMsg || e.message)) || ''))
+        .filter(Boolean)
+    : [];
+  const primary = Array.isArray(data.error)
+    ? data.error.join('; ')
+    : (data.error || data.message || '');
+  if (primary && detailList.length) return `${primary}: ${detailList.join('; ')}`;
+  if (detailList.length) return detailList.join('; ');
+  if (primary) return String(primary);
+  return `HTTP ${status}`;
+}
+
 async function lmRequest(method, endpoint, apiKey, body = null, attempt = 0) {
   const isIdempotent = method === 'GET';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    // Mitigations for "Premature close" on larger responses (e.g. a full
+    // year of transactions), never seen on small ones (e.g. /manual_accounts):
+    //  - Accept-Encoding: identity — a common cause of this exact failure
+    //    signature is a gzip stream whose final trailer bytes get truncated
+    //    by an intermediary (proxy/AV/CDN); Node's zlib decoder is strict and
+    //    throws even though the actual JSON payload arrived intact. Requesting
+    //    uncompressed responses removes that failure mode entirely.
+    //  - Connection: close — rules out a stale pooled keep-alive socket
+    //    (closed server-side, silently reused client-side) as a cause.
+    'Accept-Encoding': 'identity',
+    Connection: 'close',
+  };
   const opts = {
     method,
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      // Mitigations for "Premature close" on larger responses (e.g. a full
-      // year of transactions), never seen on small ones (e.g. /assets):
-      //  - Accept-Encoding: identity + compress:false — a common cause of
-      //    this exact failure signature is a gzip stream whose final
-      //    trailer bytes get truncated by an intermediary (proxy/AV/CDN);
-      //    Node's zlib decoder is strict and throws even though the actual
-      //    JSON payload arrived intact. Requesting uncompressed responses
-      //    removes that failure mode entirely.
-      //  - Connection: close — rules out a stale pooled keep-alive socket
-      //    (closed server-side, silently reused client-side) as a cause.
-      'Accept-Encoding': 'identity',
-      Connection: 'close',
-    },
-    compress: false,
+    headers,
     signal: controller.signal,
   };
-  if (body) opts.body = JSON.stringify(body);
+  if (body != null) {
+    headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
 
   let res;
   try {
-    res = await fetch(`${LM_BASE}${endpoint}`, opts);
+    res = await globalThis.fetch(`${LM_BASE}${endpoint}`, opts);
   } catch (err) {
     // A timeout abort surfaces as an AbortError — retry it like a transient
     // network failure (no response was received, so it's safe to re-send).
     const isTimeout = err && (err.name === 'AbortError' || err.type === 'aborted');
     if ((isTimeout || isRetryableNetworkError(err)) && attempt < MAX_RETRIES) {
       const delayMs = RETRY_BASE_MS * Math.pow(2, attempt); // 1s, 2s, 4s
-      console.warn(`[LunchMoney] ${method} ${endpoint} → ${isTimeout ? 'timeout' : (err.code || err.message)}; retrying in ${delayMs}ms (attempt ${attempt + 1}/${MAX_RETRIES})`);
+      console.warn(`[LunchMoney] ${method} ${endpoint} → ${isTimeout ? 'timeout' : (getErrorCode(err) || err.message)}; retrying in ${delayMs}ms (attempt ${attempt + 1}/${MAX_RETRIES})`);
       await sleep(delayMs);
       return lmRequest(method, endpoint, apiKey, body, attempt + 1);
     }
@@ -165,10 +232,19 @@ async function lmRequest(method, endpoint, apiKey, body = null, attempt = 0) {
     // Honour Retry-After (seconds, or an HTTP-date) on a 429; otherwise use the
     // exponential backoff. Cap it so a hostile/huge value can't hang the UI.
     const backoff = RETRY_BASE_MS * Math.pow(2, attempt); // 1s, 2s, 4s
-    const delayMs = Math.min(parseRetryAfter(res.headers.get('retry-after')) ?? backoff, 60000);
+    const retryAfter = res.headers && typeof res.headers.get === 'function'
+      ? res.headers.get('retry-after')
+      : null;
+    const delayMs = Math.min(parseRetryAfter(retryAfter) ?? backoff, 60000);
     console.warn(`[LunchMoney] ${method} ${endpoint} → ${res.status}; retrying in ${delayMs}ms (attempt ${attempt + 1}/${MAX_RETRIES})`);
     await sleep(delayMs);
     return lmRequest(method, endpoint, apiKey, body, attempt + 1);
+  }
+
+  // HTTP 204 No Content / 205 Reset Content (e.g. DELETE /v2/transactions/:id)
+  // has no response body by specification.
+  if (res.status === 204 || res.status === 205) {
+    return {};
   }
 
   // Read as text first (not .json()) so a non-JSON body — an HTML error page
@@ -212,17 +288,15 @@ async function lmRequest(method, endpoint, apiKey, body = null, attempt = 0) {
   }
 
   if (!res.ok) {
-    const msg = data.error || data.message || `HTTP ${res.status}`;
+    const msg = formatLmErrorBody(data, res.status);
     const err = new Error(`LunchMoney API error: ${msg}`);
     err.status = res.status;   // let callers distinguish auth (401/403) from other failures
     throw appendFailureHint(err);
   }
 
-  // LunchMoney v1 returns HTTP 200 with an `error` field in the body when it
-  // rejects a request (e.g. an invalid parameter). Treating that as success
-  // let `data.transactions || []` silently turn rejections into "no
-  // transactions" — every list-based view showed $0 while balances worked.
-  // Surface it as a real error so the UI shows LunchMoney's actual message.
+  // Defensive guard: v2 always uses 4xx/5xx for errors, but keep surfacing an
+  // unexpected 200-with-error body so list views can never turn rejections into
+  // silent empty data.
   if (data && data.error) {
     const msg = Array.isArray(data.error) ? data.error.join('; ') : String(data.error);
     const err = new Error(`LunchMoney API error (${method} ${endpoint.split('?')[0]}): ${msg}`);
@@ -232,70 +306,212 @@ async function lmRequest(method, endpoint, apiKey, body = null, attempt = 0) {
   return data;
 }
 
+// ─── v2 Normalization Adapters ───────────────────────────────────────────────
+
+/**
+ * Coerce numeric-string IDs (e.g. from HTML <select> values) to integers so
+ * LunchMoney v2's strict OpenAPI validation never rejects them with HTTP 400.
+ */
+function toIntId(val) {
+  if (val == null || val === '') return null;
+  const n = Number(val);
+  return Number.isInteger(n) ? n : val;
+}
+
+/**
+ * Flip the sign of a numeric string or number while preserving exact decimal
+ * string formatting (no float precision drift) and avoiding `-0` / `"-0"`.
+ */
+function flipAmountSign(val) {
+  if (val === null || val === undefined || val === '') return val;
+  const num = typeof val === 'number' ? val : parseFloat(val);
+  if (!Number.isFinite(num)) return val;
+
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (num === 0) return trimmed.replace(/^[+-]/, '');
+    if (trimmed.startsWith('-')) return trimmed.slice(1);
+    if (trimmed.startsWith('+')) return `-${trimmed.slice(1)}`;
+    return `-${trimmed}`;
+  }
+  return num === 0 ? 0 : -num;
+}
+
+/**
+ * Convert a MiTax-signed amount (negative = expense, positive = income) into
+ * LunchMoney v2's bank-ledger string (positive = expense, negative = income).
+ */
+function toLmV2Amount(amount) {
+  return flipAmountSign(String(amount));
+}
+
+/**
+ * Map a LunchMoney v2 transaction object to MiTax's backward-compatible shape:
+ *  - Negates `amount` and `to_base` from v2 ledger sign (+ debit, - credit)
+ *    to MiTax cash-flow sign (- debit, + credit).
+ *  - Populates `asset_id` from v2 `manual_account_id` (while preserving
+ *    `manual_account_id` and `plaid_account_id`).
+ */
+function normalizeTransaction(tx) {
+  if (!tx || typeof tx !== 'object') return tx;
+  const manualAccountId = tx.manual_account_id !== undefined
+    ? tx.manual_account_id
+    : (tx.asset_id ?? null);
+
+  const normalized = {
+    ...tx,
+    amount:            flipAmountSign(tx.amount),
+    manual_account_id: manualAccountId,
+    asset_id:          manualAccountId,
+    plaid_account_id:  tx.plaid_account_id ?? null,
+  };
+  if (tx.to_base !== undefined && tx.to_base !== null) {
+    normalized.to_base = flipAmountSign(tx.to_base);
+  }
+  return normalized;
+}
+
+/**
+ * Map a LunchMoney v2 manual account object (`/v2/manual_accounts`) to MiTax's
+ * backward-compatible asset shape (`type_name`, `subtype_name`,
+ * `exclude_transactions`, etc.), while retaining native v2 keys.
+ */
+function normalizeManualAccount(a) {
+  if (!a || typeof a !== 'object') return a;
+  const type    = a.type ?? a.type_name ?? 'cash';
+  const subtype = a.subtype ?? a.subtype_name ?? null;
+  const exclude = a.exclude_from_transactions !== undefined
+    ? !!a.exclude_from_transactions
+    : !!a.exclude_transactions;
+  return {
+    ...a,
+    display_name:              a.display_name || a.name,
+    type,
+    type_name:                 type,
+    subtype,
+    subtype_name:              subtype,
+    exclude_from_transactions: exclude,
+    exclude_transactions:      exclude,
+  };
+}
+
+/**
+ * Map a LunchMoney v2 Plaid account object (`/v2/plaid_accounts`) to MiTax's
+ * unified account shape tagged with `source: 'plaid'`.
+ */
+function normalizePlaidAccount(p) {
+  if (!p || typeof p !== 'object') return p;
+  return {
+    ...p,
+    id:               p.id,
+    name:             p.name,
+    display_name:     p.display_name || p.name,
+    institution_name: p.institution_name,
+    currency:         p.currency,
+    balance:          p.balance ?? p.current_balance,
+    balance_as_of:    p.balance_last_update || p.balance_as_of || p.last_sync || null,
+    type_name:        p.type,
+    subtype_name:     p.subtype,
+    status:           p.status,
+    source:           'plaid',
+  };
+}
+
+/**
+ * Flatten v2's nested category tree (`children` inside category groups) so
+ * every consumer (tax classifier, starter-pack setup, UI dropdowns) sees both
+ * groups and leaf subcategories in a single flat array.
+ */
+function flattenCategories(categories) {
+  const flat = [];
+  const seen = new Set();
+  const visit = (list, parentGroupId = null) => {
+    for (const cat of list || []) {
+      if (!cat || typeof cat !== 'object') continue;
+      const idKey = cat.id != null ? String(cat.id) : null;
+      if (!idKey || !seen.has(idKey)) {
+        if (idKey) seen.add(idKey);
+        const normalized = parentGroupId != null && cat.group_id == null
+          ? { ...cat, group_id: parentGroupId }
+          : cat;
+        flat.push(normalized);
+      }
+      if (Array.isArray(cat.children) && cat.children.length) {
+        visit(cat.children, cat.id ?? parentGroupId);
+      }
+    }
+  };
+  visit(categories);
+  return flat;
+}
+
 // ─── User / Me ───────────────────────────────────────────────────────────────
 
 /**
- * Fetch the authenticated user's profile.
- * Returns { user_name, budget_name, primary_currency, api_key_label, ... }
+ * Fetch the authenticated user's profile. GET /v2/me
+ * Normalizes v2 `name`/`email` alongside legacy `user_name`/`user_email` so
+ * callers expecting `{ user_name, budget_name, primary_currency, ... }` work
+ * seamlessly.
  */
 async function getMe(apiKey) {
-  return lmRequest('GET', '/me', apiKey);
+  const data = await lmRequest('GET', '/me', apiKey);
+  const userName  = data.user_name  ?? data.name  ?? null;
+  const userEmail = data.user_email ?? data.email ?? null;
+  return {
+    ...data,
+    user_name:  userName,
+    name:       data.name  ?? userName,
+    user_email: userEmail,
+    email:      data.email ?? userEmail,
+  };
 }
 
-// ─── Assets ─────────────────────────────────────────────────────────────────
+// ─── Manual Accounts (v1 Assets) & Plaid Accounts ────────────────────────────
 
+/** Fetch manually-managed accounts. GET /v2/manual_accounts */
 async function getAssets(apiKey) {
-  const data = await lmRequest('GET', '/assets', apiKey);
-  return data.assets || [];
+  const data = await lmRequest('GET', '/manual_accounts', apiKey);
+  const list = data.manual_accounts || data.assets || [];
+  return list.map(normalizeManualAccount);
 }
 
-/** Fetch Plaid-synced (bank-linked) accounts. GET /v1/plaid_accounts */
+/** Fetch Plaid-synced (bank-linked) accounts. GET /v2/plaid_accounts */
 async function getPlaidAccounts(apiKey) {
   const data = await lmRequest('GET', '/plaid_accounts', apiKey);
   return data.plaid_accounts || [];
 }
 
 /**
- * Merged account list: manually-managed assets AND Plaid-synced accounts,
+ * Merged account list: manually-managed accounts AND Plaid-synced accounts,
  * normalized to one shape and tagged with `source: 'asset' | 'plaid'`.
  *
  * The two live in different id namespaces and different transaction filters
- * (`asset_id` vs `plaid_account_id`), so every consumer must carry `source`
- * alongside `id`. Statement uploads can only target manual assets — the API
- * does not allow inserting transactions into Plaid accounts — but viewing,
- * coverage, and reconcile work for both.
+ * (`manual_account_id` vs `plaid_account_id`), so every consumer must carry
+ * `source` alongside `id`. Statement uploads target manual accounts only —
+ * viewing, coverage, and reconcile work for both.
  */
 async function getAllLmAccounts(apiKey) {
   const [assets, plaid] = await Promise.all([
     getAssets(apiKey),
-    // A budget with no Plaid connection may 404/vary — degrade to assets-only.
+    // A budget with no Plaid connection may 404/vary — degrade to manual-accounts-only.
     getPlaidAccounts(apiKey).catch(() => []),
   ]);
   return [
     ...assets.map(a => ({ ...a, source: 'asset' })),
-    ...plaid.map(p => ({
-      id:               p.id,
-      name:             p.name,
-      display_name:     p.display_name || p.name,
-      institution_name: p.institution_name,
-      currency:         p.currency,
-      balance:          p.balance,
-      balance_as_of:    p.balance_last_update || p.balance_as_of,
-      type_name:        p.type,
-      subtype_name:     p.subtype,
-      status:           p.status,
-      source:           'plaid',
-    })),
+    ...plaid.map(normalizePlaidAccount),
   ];
 }
 
 /**
- * Create a new manual asset (account) in LunchMoney.
- * Supports all native LunchMoney asset fields.
+ * Create a new manual account in LunchMoney. POST /v2/manual_accounts
  *
- * type_name (required): "cash" | "credit" | "investment" | "other" |
+ * Maps MiTax's legacy parameter names (`typeName`, `subtypeName`,
+ * `excludeTransactions`) to v2's strict OpenAPI schema (`type`, `subtype`,
+ * `exclude_from_transactions`) and normalizes the returned account object.
+ *
+ * type (required): "cash" | "credit" | "investment" | "other" |
  *   "real estate" | "loan" | "vehicle" | "cryptocurrency" | "employee compensation"
- * subtype_name (optional, max 25 chars): "checking" | "savings" | "retirement" |
+ * subtype (optional, max 25 chars): "checking" | "savings" | "retirement" |
  *   "prepaid credit card" | any custom string
  */
 async function createAsset(apiKey, {
@@ -312,42 +528,52 @@ async function createAsset(apiKey, {
 }) {
   const body = {
     name,
-    type_name:            typeName || 'cash',
-    currency:             (currency || 'JMD').toLowerCase(),
-    balance:              String(balance),
-    exclude_transactions: excludeTransactions,
+    type:                      typeName || 'cash',
+    currency:                  (currency || 'JMD').toLowerCase(),
+    balance:                   String(balance),
+    exclude_from_transactions: !!excludeTransactions,
   };
-  if (displayName)    body.display_name      = displayName;
-  if (subtypeName)    body.subtype_name      = subtypeName.substring(0, 25);
+  if (displayName)     body.display_name     = displayName;
+  if (subtypeName)     body.subtype          = subtypeName.substring(0, 25);
   if (institutionName) body.institution_name = institutionName.substring(0, 50);
-  if (balanceAsOf)    body.balance_as_of     = balanceAsOf;
-  if (closedOn)       body.closed_on         = closedOn;
+  if (balanceAsOf)     body.balance_as_of    = balanceAsOf;
+  if (closedOn) {
+    body.closed_on = closedOn;
+    body.status    = 'closed';
+  }
 
-  const data = await lmRequest('POST', '/assets', apiKey, body);
-  return data;
+  const data = await lmRequest('POST', '/manual_accounts', apiKey, body);
+  return normalizeManualAccount(data);
 }
 
 // ─── Categories ──────────────────────────────────────────────────────────────
 
+/**
+ * Fetch all categories and category groups. GET /v2/categories
+ * Flattens v2's nested `children` arrays into a flat list for compatibility.
+ */
 async function getCategories(apiKey) {
   const data = await lmRequest('GET', '/categories', apiKey);
-  return data.categories || [];
+  return flattenCategories(data.categories || []);
 }
 
 /**
- * Create a category in LunchMoney. `is_income` marks credits in it as income;
- * `exclude_from_totals` makes LunchMoney (and MiTax) skip it entirely —
- * used for the Transfers category in the S04 starter pack.
- * Returns the new category id.
+ * Create a category in LunchMoney. POST /v2/categories
+ * `is_income` marks credits in it as income; `exclude_from_totals` makes
+ * LunchMoney (and MiTax) skip it entirely — used for the Transfers category
+ * in the S04 starter pack.
+ * Returns the new category id (`data.id` in v2, with fallback to `category_id`).
  */
 async function createCategory(apiKey, { name, description = null, isIncome = false, excludeFromTotals = false }) {
-  const data = await lmRequest('POST', '/categories', apiKey, {
+  const body = {
     name,
-    description,
-    is_income: !!isIncome,
+    is_income:           !!isIncome,
     exclude_from_totals: !!excludeFromTotals,
-  });
-  return data.category_id;
+  };
+  if (description != null) body.description = description;
+
+  const data = await lmRequest('POST', '/categories', apiKey, body);
+  return data.id ?? data.category_id;
 }
 
 // ─── Payees ──────────────────────────────────────────────────────────────────
@@ -379,15 +605,21 @@ async function getPayees(apiKey) {
 
 // ─── Transactions ────────────────────────────────────────────────────────────
 
+/**
+ * Fetch transactions across all pages. GET /v2/transactions
+ *
+ * Paginates with `limit`/`offset` and honors v2's `has_more` flag. Normalizes
+ * every transaction via `normalizeTransaction()` so callers receive MiTax's
+ * signed amount convention (negative = expense/debit, positive = income/credit)
+ * and backward-compatible `asset_id` alongside `manual_account_id`.
+ */
 async function getTransactions(apiKey, { startDate, endDate, assetId, plaidAccountId } = {}) {
-  // LunchMoney paginates with `limit`/`offset`; we fetch every page and
-  // concatenate. PAGE_SIZE is deliberately well under LunchMoney's 500 max —
-  // a smaller response is less likely to trip a "Premature close" on a
-  // response-size-sensitive network intermediary or a slow server-side query
-  // for a heavily active account/date range; the offset loop below already
-  // makes this fully transparent to every caller regardless of page count.
-  // Loop cap is defensive — 2500 pages × 100 = 250,000 rows (same ceiling as
-  // before the page size was reduced).
+  // LunchMoney v2 paginates with `limit`/`offset` (max 2000) and returns
+  // `has_more`. PAGE_SIZE stays deliberately small (100) so responses are less
+  // likely to trip a "Premature close" on a response-size-sensitive network
+  // intermediary or slow server query; the offset loop below makes this fully
+  // transparent to every caller.
+  // Loop cap is defensive — 2500 pages × 100 = 250,000 rows.
   const PAGE_SIZE = 100;
   const MAX_PAGES = 2500;
 
@@ -396,13 +628,10 @@ async function getTransactions(apiKey, { startDate, endDate, assetId, plaidAccou
     const params = new URLSearchParams();
     if (startDate) params.append('start_date', startDate);
     if (endDate)   params.append('end_date',   endDate);
-    // Manual assets and Plaid-synced accounts are different id namespaces
+    // Manual accounts and Plaid-synced accounts are different id namespaces
     // with different filter params — pass exactly one.
-    if (assetId)             params.append('asset_id',         assetId);
-    else if (plaidAccountId) params.append('plaid_account_id', plaidAccountId);
-    // Pin the sign convention explicitly so reconcile/flip logic never rides on
-    // LunchMoney's account-level default (negative = expense, positive = income).
-    params.append('debit_as_negative', 'true');
+    if (assetId)             params.append('manual_account_id', String(assetId));
+    else if (plaidAccountId) params.append('plaid_account_id',  String(plaidAccountId));
     params.append('limit',  String(PAGE_SIZE));
     params.append('offset', String(page * PAGE_SIZE));
 
@@ -419,33 +648,30 @@ async function getTransactions(apiKey, { startDate, endDate, assetId, plaidAccou
         `(keys present: [${keys.join(', ')}]). Body: ${snippet}`
       );
     }
-    const batch = data.transactions;
+    const batch = data.transactions.map(normalizeTransaction);
     all.push(...batch);
 
-    // Prefer explicit has_more flag if server returns one; otherwise fall
-    // back to "batch shorter than page size means we're done".
+    // Prefer explicit has_more flag when present; guard against an empty batch
+    // looping forever if a server misreports has_more: true; fall back to
+    // "batch shorter than page size means we're done" when has_more is absent.
     if (data.has_more === false) break;
-    if (batch.length < PAGE_SIZE) break;
+    if (batch.length === 0) break;
+    if (data.has_more == null && batch.length < PAGE_SIZE) break;
   }
   return all;
 }
 
 /**
- * Resolve a transaction's signed amount in the primary currency.
+ * Resolve a transaction's signed amount in the primary currency (e.g. JMD).
  *
- * `to_base` (LunchMoney's primary-currency-converted amount) does not
- * reliably honor the `debit_as_negative` request parameter the way `amount`
- * does — it appears to follow the account's own native/default sign
- * convention regardless of what was requested. Every fetch in this app pins
- * `debit_as_negative=true` (see getTransactions), so `amount`'s SIGN is
- * trustworthy; `to_base` is used only for its MAGNITUDE, to get correct
- * multi-currency conversion. Falls back entirely to `amount` when `to_base`
- * is absent (same-currency transactions) or unparseable.
+ * Uses `amount`'s SIGN (normalized to MiTax's convention: negative = expense,
+ * positive = income) and `to_base`'s MAGNITUDE when present (for multi-currency
+ * conversion). Falls back entirely to `amount` when `to_base` is absent
+ * (same-currency transactions) or unparseable.
  *
- * This is the single point every consumer (S04, dashboard, reconcile, the
- * account summary view) must go through — reading `to_base` directly for
- * both sign and magnitude silently inverted credits/debits for any account
- * whose native convention disagreed with ours.
+ * Use this for tax / dashboard / primary-currency aggregation. For statement
+ * duplicate and sign-flip comparison against a native-currency statement (e.g.
+ * USD Wise/PayPal/Stripe/UNFCU), compare `parseFloat(tx.amount)` directly.
  */
 function resolveTxAmount(tx) {
   const amount = parseFloat(tx && tx.amount);
@@ -481,7 +707,7 @@ async function getTransactionYearSummary(apiKey, { assetId, plaidAccountId } = {
 
 /**
  * For the Coverage Tracker: returns a 12-month coverage map for a given asset + year.
- * Each month: { month, year, count, hasTxns, dates: [] }
+ * Each month: { month, year, count, hasTxns, earliestDate, latestDate }
  *
  * One API call per year (not 12) — fetch the full year, group by month.
  * This correctly handles overlap: a Dec-Jan statement uploads Dec txns in Dec and Jan txns in Jan.
@@ -540,29 +766,34 @@ async function getAllAssetsCoverage(apiKey, assets, year) {
 // ─── Upload Transactions ─────────────────────────────────────────────────────
 
 /**
- * Upload normalised transactions to LunchMoney.
+ * Upload normalised transactions to LunchMoney. POST /v2/transactions
  *
- * LunchMoney field mapping:
- *   payee   → displayed name (matched/guessed merchant)
- *   notes   → the original bank description
- *   amount  → signed number (negative = expense/debit, positive = income/credit)
- *   date    → YYYY-MM-DD
- *   currency→ lowercase ISO code
+ * MiTax input → LunchMoney v2 field mapping:
+ *   payee      → displayed name (matched/guessed merchant, max 140 chars)
+ *   notes      → the original bank description (max 350 chars)
+ *   amount     → negated via toLmV2Amount() (MiTax negative expense → v2 positive)
+ *   date       → YYYY-MM-DD
+ *   currency   → lowercase ISO code
+ *   assetId    → manual_account_id (integer)
+ *   categoryId → category_id (integer)
+ *   status     → 'reviewed' (v2 review-state enum; replaces v1 'cleared')
  */
 async function uploadTransactions(transactions, apiKey, options = {}) {
-  const { assetId, skipDuplicates = true, applyRules = true } = options;
+  const { assetId, skipDuplicates = true, applyRules = true, skipBalanceUpdate } = options;
+  const manualAccountId = toIntId(assetId);
 
   const lmTransactions = transactions.map(tx => {
     const obj = {
       date:     tx.date,
       payee:    (tx.payee || 'Unknown').substring(0, 140),
-      amount:   String(tx.amount),          // signed; negative = outflow
+      amount:   toLmV2Amount(tx.amount),
       currency: (tx.currency || 'JMD').toLowerCase(),
       notes:    (tx.notes || '').substring(0, 350),
-      status:   'cleared',
+      status:   'reviewed',
     };
-    if (assetId)        obj.asset_id    = assetId;
-    if (tx.categoryId)  obj.category_id = tx.categoryId;
+    if (manualAccountId != null) obj.manual_account_id = manualAccountId;
+    const catId = toIntId(tx.categoryId);
+    if (catId != null)           obj.category_id       = catId;
     return obj;
   });
 
@@ -574,12 +805,13 @@ async function uploadTransactions(transactions, apiKey, options = {}) {
   for (let i = 0; i < lmTransactions.length; i += BATCH_SIZE) {
     const batch = lmTransactions.slice(i, i + BATCH_SIZE);
     const payload = {
-      transactions: batch,
-      check_for_recurring: false,
-      debit_as_negative:   true,    // negative = expense/debit, positive = income/credit
-      skip_duplicates:     skipDuplicates,
-      apply_rules:         applyRules,
+      transactions:    batch,
+      apply_rules:     !!applyRules,
+      skip_duplicates: !!skipDuplicates,
     };
+    if (skipBalanceUpdate !== undefined) {
+      payload.skip_balance_update = !!skipBalanceUpdate;
+    }
     try {
       const r = await lmRequest('POST', '/transactions', apiKey, payload);
       results.push(r);
@@ -588,9 +820,21 @@ async function uploadTransactions(transactions, apiKey, options = {}) {
     }
   }
 
-  const ids        = results.flatMap(r => r.ids        || []);
-  const errors     = results.filter( r => r.error).map(r => r.error);
-  const duplicates = results.flatMap(r => r.duplicates || []);
+  // v2 returns `{ transactions: [{ id, ... }], skipped_duplicates: [...] }`;
+  // fall back to legacy `{ ids, duplicates }` defensively.
+  const ids = results.flatMap(r => {
+    if (Array.isArray(r.transactions)) {
+      return r.transactions.map(t => t && t.id).filter(id => id != null);
+    }
+    if (Array.isArray(r.ids)) return r.ids;
+    return [];
+  });
+  const errors = results.filter(r => r.error).map(r => r.error);
+  const duplicates = results.flatMap(r => {
+    if (Array.isArray(r.skipped_duplicates)) return r.skipped_duplicates;
+    if (Array.isArray(r.duplicates)) return r.duplicates;
+    return [];
+  });
 
   return {
     uploaded:   ids.length,
@@ -633,29 +877,59 @@ async function getTransactionsByYear(apiKey, year) {
   });
 }
 
-// ─── Single-transaction read / update ────────────────────────────────────────
+// ─── Single-transaction read / update / delete ───────────────────────────────
 
 /**
- * Fetch a single transaction by ID.
- * GET /v1/transactions/:id
+ * Fetch a single transaction by ID. GET /v2/transactions/:id
+ * Returns the transaction normalized to MiTax's signed convention.
  */
 async function getTransaction(apiKey, txId) {
-  return lmRequest('GET', `/transactions/${encodeURIComponent(txId)}`, apiKey);
+  const data = await lmRequest('GET', `/transactions/${encodeURIComponent(txId)}`, apiKey);
+  if (data && data.amount === undefined && data.transaction && typeof data.transaction === 'object') {
+    return normalizeTransaction(data.transaction);
+  }
+  return normalizeTransaction(data);
 }
 
 /**
  * Update a single transaction's editable fields (payee, notes, category_id,
- * amount, etc.)  PUT /v1/transactions/:id
+ * amount, etc.). PUT /v2/transactions/:id
+ *
+ * Unlike v1 (`{ transaction: fields }`), v2 takes the fields directly at the
+ * top level of the JSON body. Any `amount` passed in MiTax's convention
+ * (negative = expense, positive = income) is converted to v2's ledger sign,
+ * and `asset_id` is mapped to `manual_account_id`.
  */
 async function updateTransaction(apiKey, txId, fields) {
-  return lmRequest('PUT', `/transactions/${encodeURIComponent(txId)}`, apiKey, { transaction: fields });
+  const payload = { ...(fields || {}) };
+  if (payload.amount !== undefined && payload.amount !== null) {
+    payload.amount = toLmV2Amount(payload.amount);
+  }
+  if (payload.asset_id !== undefined) {
+    if (payload.manual_account_id === undefined) {
+      payload.manual_account_id = toIntId(payload.asset_id);
+    }
+    delete payload.asset_id;
+  }
+  if (payload.manual_account_id !== undefined && payload.manual_account_id !== null) {
+    payload.manual_account_id = toIntId(payload.manual_account_id);
+  }
+  if (payload.category_id !== undefined && payload.category_id !== null) {
+    payload.category_id = toIntId(payload.category_id);
+  }
+  if (payload.status === 'cleared')   payload.status = 'reviewed';
+  if (payload.status === 'uncleared') payload.status = 'unreviewed';
+
+  const data = await lmRequest('PUT', `/transactions/${encodeURIComponent(txId)}`, apiKey, payload);
+  return normalizeTransaction(data);
 }
 
 /**
  * Flip the sign of the `amount` on every transaction in `txIds`.
  *
- * Used to recover from the pre-v1.2.18 debit/credit sign-flip bug without
- * re-uploading statements: for each id, GET current amount → PUT `-amount`.
+ * Used to recover from flipped debit/credit signs without re-uploading
+ * statements: for each id, GET current amount (MiTax-normalized) → PUT `-amount`
+ * (which updateTransaction converts back to v2's ledger sign).
  * Sequential to respect LM rate limits (lmRequest retries 429/5xx).
  *
  * `onProgress({ done, total })` is called after each row so the renderer can
@@ -671,19 +945,16 @@ async function flipTransactionSigns(apiKey, txIds, onProgress) {
   for (let i = 0; i < total; i++) {
     const id = txIds[i];
     try {
-      const tx = await getTransaction(apiKey, id);
-      // LM returns the tx fields at the top level for this endpoint; tolerate
-      // a wrapped { transaction: {...} } shape defensively.
-      const current = tx && (tx.amount != null ? tx : tx.transaction);
-      const amt     = current && parseFloat(current.amount);
+      const tx  = await getTransaction(apiKey, id);
+      const amt = tx && parseFloat(tx.amount);
       if (!Number.isFinite(amt) || amt === 0) {
         result.skipped.push(id);
       } else {
-        await updateTransaction(apiKey, id, { amount: String(-amt) });
+        await updateTransaction(apiKey, id, { amount: flipAmountSign(tx.amount) });
         result.ok++;
       }
     } catch (err) {
-      if (/HTTP 404|not found/i.test(err.message || '')) {
+      if (err.status === 404 || /HTTP 404|not found/i.test(err.message || '')) {
         result.skipped.push(id);
       } else {
         result.failed.push({ id, error: err.message || String(err) });
@@ -698,11 +969,12 @@ async function flipTransactionSigns(apiKey, txIds, onProgress) {
 }
 
 /**
- * Delete a single transaction by ID.
- * Calls the LM API endpoint: DELETE /v1/transactions/:id
+ * Delete a single transaction by ID. DELETE /v2/transactions/:id
+ * LunchMoney v2 supports real transaction deletion and returns 204 No Content.
  */
 async function deleteTransaction(apiKey, txId) {
-  return lmRequest('DELETE', `/transactions/${encodeURIComponent(txId)}`, apiKey);
+  await lmRequest('DELETE', `/transactions/${encodeURIComponent(txId)}`, apiKey);
+  return { deleted: true };
 }
 
 /**
