@@ -129,13 +129,15 @@ npm start
 
 ## S04 Tax Return
 
-The S04 module calculates estimated Jamaica self-employed income tax for a given year using current TAJ rates:
+The S04 module calculates estimated Jamaica self-employed income tax (including reconciliation with single, multiple, or overlapping P24 employment records) using current TAJ rates:
 
-- **Income Tax**: 25% on chargeable income up to $6M; 30% above
-- **NIS**: 3% of gross income (insurable income capped at $5M, since Apr 2022)
-- **NHT**: 2% of gross income
-- **Education Tax**: 2.25% of statutory income
-- **Personal Threshold**: $1,700,088 (2024); per-year values in `src/tax/s04.js`
+- **Income Tax**: 25% on statutory income above the personal threshold up to $6M; 30% on statutory income above $6M
+- **NIS**: 6% self-employed on net self-employed income up to the shared $5M annual insurable ceiling (P24 employment income consumes the ceiling first at the 3% employee rate, max $150,000; overlapping-employer overpayments are flagged for separate MLSS/TAJ refund)
+- **NHT**: 3% self-employed on net self-employed income (no ceiling; P24 employment income is excluded as it is remitted via PAYE)
+- **Education Tax**: 2.25% on post-NIS self-employed statutory income (no ceiling)
+- **Allowable Business Expenses**: Actual wholly-and-exclusively incurred business expenses only (no standard deduction)
+- **Personal Threshold**: Per-year TAJ values in `src/tax/s04.js` covering 2023–2026 and provisional 2027 ($1,978,212 weighted, pending TAJ's official April 2027 Technical Advisory)
+- **P24 Reconciliation**: Supports optional Approved Pension / Superannuation deductions, PAYE credit and refundable overpayment calculation, and overlapping-employer warnings
 
 > ⚠ This is an estimate only. Consult TAJ or a qualified accountant for official filing.
 
