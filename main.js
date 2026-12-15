@@ -158,12 +158,16 @@ function createWindow() {
 app.whenReady().then(() => {
   createWindow();
 
-  // Start auto-updater after window is ready
-  if (initUpdater) initUpdater(mainWindow);
+  // Start auto-updater after window is ready (guarded by isTrustedSender)
+  if (initUpdater) initUpdater(mainWindow, handle);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('will-quit', () => {
+  try { require('./src/db').closeDB(); } catch (_) { /* ignore if never opened */ }
 });
 
 app.on('window-all-closed', () => {
@@ -688,7 +692,7 @@ handle('export-csv', async (event, { transactions, filename }) => {
 });
 
 // ─── IPC: Dashboard Data ─────────────────────────────────────────────────────
-handle('get-dashboard-data', async (event, { year, quarter, userCategoryMappings }) => {
+handle('get-dashboard-data', async (event, { year, quarter, timezone, userCategoryMappings }) => {
   const qMonthsByQ = [[1,2,3],[4,5,6],[7,8,9],[10,11,12]];
   const qMonths    = qMonthsByQ[(quarter || 1) - 1];
   const apiKey     = activeApiKey();
@@ -709,12 +713,16 @@ handle('get-dashboard-data', async (event, { year, quarter, userCategoryMappings
 
       result.assets = await getAllLmAccounts(apiKey);
 
-      const now    = new Date();
-      const ytdEnd = now.toISOString().slice(0, 10);
-      const ytdTxs = await getTransactions(apiKey, {
-        startDate: `${year}-01-01`,
-        endDate:   ytdEnd,
-      });
+      const todayStr  = resolveTodayStr(timezone);
+      const yearStart = `${year}-01-01`;
+      const yearEnd   = `${year}-12-31`;
+      const ytdEnd    = todayStr < yearEnd ? todayStr : yearEnd;
+      const ytdTxs    = todayStr < yearStart
+        ? []
+        : await getTransactions(apiKey, {
+            startDate: yearStart,
+            endDate:   ytdEnd,
+          });
 
       // YTD income = CLASSIFIED income (same engine as the S04 report), not
       // every positive amount — transfers, refunds, and unclassified credits
@@ -730,9 +738,17 @@ handle('get-dashboard-data', async (event, { year, quarter, userCategoryMappings
       // Quarterly tax estimate — extrapolate YTD income to annual, apply S04 rates.
       // getTaxParams falls back to the nearest-earlier defined year (not a hard-
       // coded 2025), matching the S04/S04A path.
-      const { params }    = getTaxParams(year);
-      const monthsElapsed = now.getMonth() + now.getDate() / 30.5; // approximate
-      const annualEst     = monthsElapsed > 0
+      const { params } = getTaxParams(year);
+      let monthsElapsed;
+      if (todayStr < yearStart) {
+        monthsElapsed = 0;
+      } else if (todayStr >= yearEnd) {
+        monthsElapsed = 12;
+      } else {
+        const [, m, d] = ytdEnd.split('-').map(Number);
+        monthsElapsed = (m - 1) + d / 30.5; // approximate
+      }
+      const annualEst = monthsElapsed > 0
         ? (result.ytdIncome / monthsElapsed) * 12
         : result.ytdIncome * 4;
 
@@ -751,23 +767,33 @@ handle('get-dashboard-data', async (event, { year, quarter, userCategoryMappings
       };
 
       // ── Missing statements: derive from YTD transactions already fetched ──
-      // Build a set of "assetId-month" keys that have at least one transaction,
-      // then flag any quarter month that has no transactions for each asset.
-      // This uses the same data source as the Coverage Tracker view.
+      // Build a set of namespaced "asset:<id>-<m>" / "plaid:<id>-<m>" keys that
+      // have at least one transaction, then flag any quarter month with no
+      // transactions for each account. Namespacing prevents ID collisions
+      // between manual assets and Plaid accounts and ensures Plaid accounts
+      // aren't falsely flagged missing.
       const coveredAssetMonths = new Set();
       for (const tx of ytdTxs) {
-        if (tx.asset_id && tx.date) {
-          const m = parseInt(tx.date.slice(5, 7), 10);
-          coveredAssetMonths.add(`${tx.asset_id}-${m}`);
+        if (!tx.date) continue;
+        const m = parseInt(tx.date.slice(5, 7), 10);
+        if (!Number.isInteger(m) || m < 1 || m > 12) continue;
+        const assetId = tx.asset_id ?? tx.manual_account_id;
+        if (assetId != null) {
+          coveredAssetMonths.add(`asset:${assetId}-${m}`);
+        }
+        if (tx.plaid_account_id != null) {
+          coveredAssetMonths.add(`plaid:${tx.plaid_account_id}-${m}`);
         }
       }
 
       result.trackerAccounts = result.assets.map(asset => {
+        const ns = asset.source === 'plaid' ? 'plaid' : 'asset';
         const quarterMissing = qMonths
           .filter(month => {
-            // Skip months that haven't arrived yet
-            if (new Date(year, month - 1, 1) > now) return false;
-            return !coveredAssetMonths.has(`${asset.id}-${month}`);
+            // Skip months that haven't arrived yet (timezone-safe YYYY-MM-DD compare)
+            const monthStart = `${year}-${String(month).padStart(2, '0')}-01`;
+            if (monthStart > todayStr) return false;
+            return !coveredAssetMonths.has(`${ns}:${asset.id}-${month}`);
           })
           .map(month => ({
             month,
@@ -776,10 +802,11 @@ handle('get-dashboard-data', async (event, { year, quarter, userCategoryMappings
               .toLocaleString('default', { month: 'long' }) + ' ' + year,
           }));
         return {
-          id:          asset.id,
-          institution: asset.institution_name || asset.type_name || '',
+          id:           asset.id,
+          source:       asset.source || 'asset',
+          institution:  asset.institution_name || asset.type_name || '',
           account_name: asset.display_name || asset.name,
-          currency:    (asset.currency || '').toUpperCase(),
+          currency:     (asset.currency || '').toUpperCase(),
           quarterMissing,
         };
       });
@@ -794,14 +821,15 @@ handle('get-dashboard-data', async (event, { year, quarter, userCategoryMappings
 // ─── IPC: Check Duplicates ───────────────────────────────────────────────────
 // Given an array of { assetId, date, amount } objects, returns a parallel
 // boolean array where true = a matching LunchMoney transaction already exists
-// (same asset, same date, same absolute amount).  Fails open (all false) on error.
+// (same asset, same date, same absolute native-currency amount). Fails open
+// (all false) on error.
 handle('check-duplicates', async (event, { transactions }) => {
   try {
-    const { getTransactions, resolveTxAmount } = require('./src/lunchmoney');
+    const { getTransactions } = require('./src/lunchmoney');
     const apiKey = activeApiKey();
 
     if (!apiKey || !transactions || !transactions.length) {
-      return { success: true, data: new Array(transactions.length).fill(false) };
+      return { success: true, data: new Array((transactions || []).length).fill(false) };
     }
 
     // Group incoming transactions by assetId so we make one API call per asset.
@@ -829,10 +857,12 @@ handle('check-duplicates', async (event, { transactions }) => {
         assetId: assetIdStr,
       });
 
-      // Build a lookup set of "date|absAmount" strings from existing LM transactions
+      // Build a lookup set of "date|absAmount" strings from existing LM
+      // transactions in their native currency (tx.amount, NOT resolveTxAmount /
+      // to_base in JMD) so foreign-currency accounts compare apples-to-apples.
       const existingKeys = new Set();
       for (const tx of existingTxs) {
-        const absAmt = Math.abs(resolveTxAmount(tx));
+        const absAmt = Math.abs(parseFloat(tx.amount) || 0);
         existingKeys.add(`${tx.date}|${absAmt.toFixed(2)}`);
       }
 
@@ -850,7 +880,7 @@ handle('check-duplicates', async (event, { transactions }) => {
     // Fail open — never block the user from uploading. But "open" must not
     // mean "silent": the renderer surfaces `warning` so the user knows
     // duplicate detection was skipped rather than trusting an unchecked list.
-    return { success: true, data: new Array(transactions.length).fill(false), warning: err.message };
+    return { success: true, data: new Array((transactions || []).length).fill(false), warning: err.message };
   }
 });
 

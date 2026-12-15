@@ -25,11 +25,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   uploadTransactions: (payload) => ipcRenderer.invoke('upload-transactions', payload),
 
   // Coverage from LunchMoney
-  getAssetCoverage:   ({ apiKey, assetId, plaidAccountId, year }) => ipcRenderer.invoke('get-asset-coverage', { apiKey, assetId, plaidAccountId, year }),
+  getAssetCoverage:   ({ assetId, plaidAccountId, year } = {}) => ipcRenderer.invoke('get-asset-coverage', { assetId, plaidAccountId, year }),
   // Coverage from local DB (months with an uploaded statement, regardless of tx count)
   getDbCoverage:      ({ lmAssetId, year })       => ipcRenderer.invoke('tracker-get-db-coverage',  { lmAssetId, year }),
   // Payee batch update
-  updatePayeeBatch:   ({ apiKey, updates })        => ipcRenderer.invoke('payee-update-batch',       { apiKey, updates }),
+  updatePayeeBatch:   ({ updates } = {})          => ipcRenderer.invoke('payee-update-batch',       { updates }),
 
   // CSV Export
   exportCSV: (payload) => ipcRenderer.invoke('export-csv', payload),
@@ -41,7 +41,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAllAccounts:   ()          => ipcRenderer.invoke('tracker-get-all-accounts'),
 
   // Fix flipped signs (pre-v1.2.18 recovery)
-  fixFlippedSigns: ({ uploadId, apiKey }) => ipcRenderer.invoke('fix-flipped-signs', { uploadId, apiKey }),
+  fixFlippedSigns: ({ uploadId } = {}) => ipcRenderer.invoke('fix-flipped-signs', { uploadId }),
   onFixFlippedProgress: (callback) => {
     const sub = (_, data) => callback(data);
     ipcRenderer.on('fix-flipped-signs:progress', sub);
@@ -49,7 +49,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Per-transaction sign flip (account view)
-  flipSingleTransaction: ({ apiKey, txId }) => ipcRenderer.invoke('flip-single-transaction', { apiKey, txId }),
+  flipSingleTransaction: ({ txId } = {}) => ipcRenderer.invoke('flip-single-transaction', { txId }),
 
   // Reconcile — parse statement and compare against LM transactions
   reconcileStatement: (payload) => ipcRenderer.invoke('reconcile-statement', payload),

@@ -87,7 +87,7 @@ No extra secrets or code-signing certificates are required for basic builds. Cod
 ## Quick Start
 
 ### 1. Install Node.js
-Download from https://nodejs.org (v20 or later — required by better-sqlite3 12 / Electron 41)
+Download from https://nodejs.org (v22 or later — required by better-sqlite3 13 / Electron 45 / pdfjs-dist 6)
 
 ### 2. Install dependencies
 ```bash
@@ -161,6 +161,7 @@ MiTax/
     │   └── utils.js     # Shared date/sign helpers
     ├── pdf/extract.js   # pdfjs-dist text/coordinate extraction
     ├── lunchmoney.js    # LunchMoney API client
+    ├── db.js            # Shared SQLite singleton (WAL, busy_timeout, FK, secure_delete)
     ├── lm-accounts.js   # Encrypted multi-account store (safeStorage)
     ├── tracker.js       # SQLite upload tracker
     ├── date-utils.js    # Timezone-safe date helpers

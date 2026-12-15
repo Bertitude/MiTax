@@ -3,10 +3,12 @@
  * Persists saved API keys + user info in the same SQLite DB as the tracker.
  */
 
-const path = require('path');
-const { app, safeStorage } = require('electron');
+const { getDB: getSharedDB } = require('./db');
 
-let _db = null;
+let safeStorage = null;
+try { ({ safeStorage } = require('electron')); } catch (_) { /* not in Electron */ }
+
+let _initializedDb = null;
 
 // ─── API-key encryption at rest (Electron safeStorage / OS keychain) ─────────
 // Keys are stored as `enc:v1:<base64(ciphertext)>`. Legacy plaintext rows are
@@ -40,17 +42,13 @@ function decryptKey(stored) {
 }
 
 function getDB() {
-  if (!_db) {
-    const Database = require('better-sqlite3');
-    const dbPath   = path.join(app.getPath('userData'), 'lunchmoney-tracker.db');
-    _db = new Database(dbPath);
-    // Zero out freed pages so a migrated-away plaintext key doesn't linger in
-    // unallocated space on disk.
-    try { _db.pragma('secure_delete = ON'); } catch (_) { /* older sqlite */ }
-    initSchema(_db);
-    migrateAllToEncrypted(_db);
+  const db = getSharedDB();
+  if (_initializedDb !== db) {
+    initSchema(db);
+    migrateAllToEncrypted(db);
+    _initializedDb = db;
   }
-  return _db;
+  return db;
 }
 
 // Re-encrypt every legacy plaintext key once encryption is available — not just
@@ -60,15 +58,22 @@ function migrateAllToEncrypted(db) {
   try {
     const rows = db.prepare('SELECT id, api_key FROM lm_accounts').all();
     const upd  = db.prepare('UPDATE lm_accounts SET api_key = ? WHERE id = ?');
+    let migrated = 0;
     for (const r of rows) {
       if (!isEncrypted(r.api_key)) {
         const enc = encryptKey(r.api_key);
-        if (isEncrypted(enc)) upd.run(enc, r.id);
+        if (isEncrypted(enc)) {
+          upd.run(enc, r.id);
+          migrated++;
+        }
       }
     }
     // Reclaim/zero the pages that held the old plaintext (secure_delete only
-    // covers future deletes; VACUUM rewrites the whole file once).
-    try { db.exec('VACUUM'); } catch (_) { /* best effort */ }
+    // covers future deletes; VACUUM rewrites the whole file once — only when
+    // legacy plaintext rows were actually migrated).
+    if (migrated > 0) {
+      try { db.exec('VACUUM'); } catch (_) { /* best effort */ }
+    }
   } catch (_) { /* never fail startup on migration */ }
 }
 

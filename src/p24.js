@@ -12,19 +12,18 @@
 
 'use strict';
 
-const path = require('path');
-const { app } = require('electron');
+const { getDB: getSharedDB } = require('./db');
 const { encStr, decStr, encNum, decNum, isEncrypted, secureAvailable } = require('./secure-field');
 
-let db = null;
+let initializedDb = null;
 
 function getDB() {
-  if (db) return db;
-  const Database = require('better-sqlite3');
-  const dbPath = path.join(app.getPath('userData'), 'lunchmoney-tracker.db');
-  db = new Database(dbPath);
-  initSchema(db);
-  migrateEncryption(db);
+  const db = getSharedDB();
+  if (initializedDb !== db) {
+    initSchema(db);
+    migrateEncryption(db);
+    initializedDb = db;
+  }
   return db;
 }
 
@@ -40,16 +39,19 @@ function migrateEncryption(db) {
   try {
     const rows = db.prepare('SELECT * FROM p24_entries').all();
     const upd = db.prepare(`UPDATE p24_entries SET ${[...ENC_NUM_COLS, ...ENC_STR_COLS].map(c => `${c} = ?`).join(', ')} WHERE id = ?`);
+    let migrated = 0;
     for (const r of rows) {
       const alreadyEnc = ENC_STR_COLS.concat(ENC_NUM_COLS).every(c => r[c] == null || isEncrypted(r[c]));
       if (alreadyEnc) continue;
       try {
-        upd.run(
-          ...ENC_NUM_COLS.map(c => encNum(decNum(r[c]))),
-          ...ENC_STR_COLS.map(c => encStr(decStr(r[c]))),
-          r.id,
-        );
+        const encNums = ENC_NUM_COLS.map(c => encNum(decNum(r[c])));
+        const encStrs = ENC_STR_COLS.map(c => encStr(decStr(r[c])));
+        upd.run(...encNums, ...encStrs, r.id);
+        if (encNums.some(isEncrypted) || encStrs.some(isEncrypted)) migrated++;
       } catch (_) { /* leave this row plaintext-but-readable */ }
+    }
+    if (migrated > 0) {
+      try { db.exec('VACUUM'); } catch (_) { /* best effort */ }
     }
   } catch (_) { /* never fail startup on migration */ }
 }

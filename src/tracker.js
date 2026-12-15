@@ -3,20 +3,18 @@
  * Tracks: which accounts have been uploaded, which months are covered, and upload history.
  */
 
-const path = require('path');
-const { app } = require('electron');
+const { getDB: getSharedDB } = require('./db');
 const { yearMonthOf, yearOf, eachMonthInRange } = require('./date-utils');
 
-let db = null;
+let initializedDb = null;
 
 function getDB() {
-  if (db) return db;
-
-  const Database = require('better-sqlite3');
-  const dbPath = path.join(app.getPath('userData'), 'lunchmoney-tracker.db');
-  db = new Database(dbPath);
-  initSchema(db);
-  migrateSchema(db);
+  const db = getSharedDB();
+  if (initializedDb !== db) {
+    initSchema(db);
+    migrateSchema(db);
+    initializedDb = db;
+  }
   return db;
 }
 

@@ -3,7 +3,7 @@
  *
  * Usage in main.js:
  *   const { initUpdater } = require('./src/updater');
- *   initUpdater(mainWindow);
+ *   initUpdater(mainWindow, handle);
  */
 
 const { autoUpdater } = require('electron-updater');
@@ -40,7 +40,13 @@ function appendLog(level, msg) {
 
 // ─── Init ────────────────────────────────────────────────────────────────────
 
-function initUpdater(mainWindow) {
+function initUpdater(mainWindow, registerHandle) {
+  // Use main.js's isTrustedSender-guarded IPC wrapper when supplied; fall back
+  // to raw ipcMain.handle only if omitted.
+  const handle = typeof registerHandle === 'function'
+    ? registerHandle
+    : ipcMain.handle.bind(ipcMain);
+
   // Forward all autoUpdater events to the renderer
   const send = (channel, data) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -86,7 +92,7 @@ function initUpdater(mainWindow) {
 
   // ─── IPC handlers from renderer ──────────────────────────────────────────
 
-  ipcMain.handle('updater:check', async () => {
+  handle('updater:check', async () => {
     try {
       await autoUpdater.checkForUpdates();
       return { success: true };
@@ -95,7 +101,7 @@ function initUpdater(mainWindow) {
     }
   });
 
-  ipcMain.handle('updater:download', async () => {
+  handle('updater:download', async () => {
     try {
       await autoUpdater.downloadUpdate();
       return { success: true };
@@ -104,13 +110,13 @@ function initUpdater(mainWindow) {
     }
   });
 
-  ipcMain.handle('updater:install', () => {
+  handle('updater:install', () => {
     // isSilent=true  → NSIS runs with /S flag, no installer wizard shown
     // isForceRunAfter=true → app relaunches automatically after update
     autoUpdater.quitAndInstall(true, true);
   });
 
-  ipcMain.handle('updater:get-version', () => {
+  handle('updater:get-version', () => {
     return app.getVersion();
   });
 
