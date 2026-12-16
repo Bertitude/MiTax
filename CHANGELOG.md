@@ -4,6 +4,17 @@ All notable changes to MiTax are documented here.
 
 ---
 
+## [1.5.4] — 2026-12-16
+
+### Fixed
+- **LunchMoney API v2 category name resolution in S04 & Schedule 1 (`src/tax/s04.js`, `src/tax/classify.js`):**
+  - LunchMoney API v2 `/v2/transactions` returns `category_id` without `category_name`; `generateS04` now resolves category labels from `lmCategories` by `category_id` so every business expense category populates its exact name and **Schedule 1 Line (`8–37`)** instead of collapsing into `Uncategorized`.
+  - Expanded `DEDUCTIBLE_KEYWORDS` to include `business`, `motor vehicle`, `bank charges`, `travelling`, `repairs`, `maintenance`, and `licenses` so dedicated `Business — ...` sub-categories auto-detect as deductible expenses.
+- **Bizpay P24 PDF parser (`src/parsers/p24-pdf.js`):**
+  - Fixed multi-line wrapped `(2) / PRESENT / EMPLOYMENT` extraction, 8-column Bizpay rows (`FRC = 52.00` + `WAGEL REL.` + `TOTAL N.I.S.`), and added a fallback to the bottom `PAY (2) - (4)` totals bar so `Gross Emoluments` and `NIS` parse reliably.
+
+---
+
 ## [1.5.3] — 2026-12-16
 
 ### Added

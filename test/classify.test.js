@@ -274,3 +274,31 @@ test('generateS04: report.schedule1 aggregates expenses by Schedule 1 line with 
   assert.equal(byLine[37].amount, 15_000);                          // manual additionalExpenses -> Line 37
   assert.equal(r.schedule1.lines.length, 4);
 });
+
+test('generateS04: resolves category names from lmCategories when LunchMoney v2 omits category_name', async () => {
+  const r = await generateS04({
+    year: 2025,
+    apiKey: null,
+    transactions: [
+      { date: '2025-02-01', amount: 1_000_000, category_id: 1, payee: 'CLIENT' },
+      { date: '2025-03-01', amount:   -45_000, category_id: 3365820, payee: 'ADOBE' },
+      { date: '2025-03-05', amount:   -25_000, category_id: 3903012, payee: 'UPWORK' },
+      { date: '2025-03-10', amount:   -12_000, category_id: 3903008, payee: 'TOTAL' },
+    ],
+    categories: [
+      { id: 1, name: 'Business Income', is_income: true },
+      { id: 3365820, name: 'Business — Software & Licenses' },
+      { id: 3903012, name: 'Business — Professional & Accounting Fees' },
+      { id: 3903008, name: 'Business — Motor Vehicle' },
+    ],
+  });
+
+  assert.equal(r.deductions.allowableBusinessExpenses, 82_000);
+  assert.equal(r.deductions.expenseBreakdown['Business — Software & Licenses'], 45_000);
+  assert.equal(r.deductions.expenseBreakdown['Business — Professional & Accounting Fees'], 25_000);
+  assert.equal(r.deductions.expenseBreakdown['Business — Motor Vehicle'], 12_000);
+  const byLine = Object.fromEntries(r.schedule1.lines.map(l => [l.line, l]));
+  assert.equal(byLine[33].amount, 45_000);
+  assert.equal(byLine[16].amount || byLine[17].amount, 25_000);
+  assert.equal(byLine[11].amount, 12_000);
+});

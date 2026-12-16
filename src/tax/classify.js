@@ -43,9 +43,11 @@ const INCOME_KEYWORDS = {
 const GENERIC_INCOME_RE = /\bincome\b/i;
 
 const DEDUCTIBLE_KEYWORDS = [
-  'office supplies', 'travel', 'auto & transport', 'internet', 'phone', 'software',
-  'professional services', 'bank fees', 'fees', 'insurance', 'advertising', 'marketing',
-  'equipment', 'subscriptions', 'utilities', 'rent paid',
+  'office supplies', 'travel', 'travelling', 'auto & transport', 'motor vehicle',
+  'internet', 'phone', 'software', 'licenses', 'professional services', 'bank fees',
+  'bank charges', 'fees', 'insurance', 'advertising', 'marketing', 'equipment',
+  'subscriptions', 'utilities', 'rent paid', 'repairs', 'maintenance', 'other expenses',
+  'interest paid',
 ];
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

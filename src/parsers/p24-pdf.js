@@ -30,22 +30,50 @@ function extractMoneyFromLine(line) {
 }
 
 /**
- * Find a table row by label regex and collect up to `maxValues` monetary tokens
- * from the remainder of that line and (if reflowed across baselines) the
+ * Find a table row by label regex (including labels wrapped across two lines,
+ * e.g. "PRESENT\nEMPLOYMENT") and collect up to `maxValues` monetary tokens
+ * from that line, an immediately preceding "(2)" baseline if present, and
  * following lines until another row/section header is reached.
  */
-function extractRowNumbers(lines, rowLabelRe, maxValues = 6) {
-  const idx = lines.findIndex(l => rowLabelRe.test(l));
+function extractRowNumbers(lines, rowLabelRe, maxValues = 8) {
+  let idx = lines.findIndex(l => rowLabelRe.test(l));
+  let spanEnd = idx;
+
+  // Handle labels wrapped across two adjacent lines (e.g. "PRESENT" / "EMPLOYMENT")
+  if (idx === -1) {
+    for (let i = 0; i < lines.length - 1; i++) {
+      if (rowLabelRe.test(`${lines[i]} ${lines[i + 1]}`)) {
+        idx = i;
+        spanEnd = i + 1;
+        break;
+      }
+    }
+  }
   if (idx === -1) return [];
 
   const nums = [];
-  const firstMatch = lines[idx].match(rowLabelRe);
-  const afterLabel = firstMatch
-    ? lines[idx].slice(firstMatch.index + firstMatch[0].length)
-    : '';
-  nums.push(...extractMoneyFromLine(afterLabel));
+  if (spanEnd === idx) {
+    const firstMatch = lines[idx].match(rowLabelRe);
+    const afterLabel = firstMatch
+      ? lines[idx].slice(firstMatch.index + firstMatch[0].length)
+      : '';
+    nums.push(...extractMoneyFromLine(afterLabel));
+  } else {
+    nums.push(...extractMoneyFromLine(lines[idx]));
+    nums.push(...extractMoneyFromLine(lines[spanEnd]));
+  }
 
-  for (let i = idx + 1; i < lines.length && nums.length < maxValues && i <= idx + 8; i++) {
+  // Some PDFs place the row's monetary baseline slightly above "PRESENT EMPLOYMENT"
+  // (on the "(2)" line right above it). If no numbers landed on the label line,
+  // check the immediately preceding line when it starts with "(1)"/"(2)" or "$".
+  if (nums.length === 0 && idx > 0) {
+    const prev = lines[idx - 1].trim();
+    if (!ROW_STOP_RE.test(prev) && (/^\(\d\)|\$/.test(prev))) {
+      nums.push(...extractMoneyFromLine(prev));
+    }
+  }
+
+  for (let i = spanEnd + 1; i < lines.length && nums.length < maxValues && i <= spanEnd + 8; i++) {
     const line = lines[i].trim();
     if (!line) continue;
     if (ROW_STOP_RE.test(line)) break;
@@ -140,13 +168,16 @@ function parseP24Text(text) {
   const employeeName = extractEmployeeName(lines, rawText);
 
   // Previous Employment row (GROSS PAY, INCOME TAX)
-  const prevNums = extractRowNumbers(lines, /\bPREV(?:IOUS|\.)?\s+EMPLOYMENT\b/i, 6);
+  const prevNums = extractRowNumbers(lines, /\bPREV(?:IOUS|\.)?\s+EMPLOYMENT\b/i, 8);
   const prevEmpPay = prevNums[0] || 0;
   const prevEmpTax = prevNums[1] || 0;
 
   // Present Employment row:
-  // GROSS PAY | INCOME TAX | COMPANY SUPERANNUATION | NHT | EDUCATION TAX | TOTAL N.I.S.
-  const presNums = extractRowNumbers(lines, /\b(?:PRESENT|CURRENT|THIS)\s+EMPLOYMENT\b/i, 6);
+  // Bizpay P9-P24-C7 has 8 numeric columns:
+  //   0: GROSS PAY | 1: INCOME TAX | 2: COMPANY SUPERANNUATION | 3: NHT |
+  //   4: EDUCATION TAX | 5: FRC (e.g. 52.00) | 6: WAGEL REL. | 7: TOTAL N.I.S.
+  // Compact 6-column layouts omit FRC & WAGEL REL. (so index 5 is TOTAL N.I.S.).
+  const presNums = extractRowNumbers(lines, /\b(?:PRESENT|CURRENT|THIS)\s+EMPLOYMENT\b/i, 8);
 
   let grossEmoluments = 0;
   let payeDeducted    = 0;
@@ -161,15 +192,31 @@ function parseP24Text(text) {
     pensionDeducted = presNums[2] || 0;
     nhtDeducted     = presNums[3] || 0;
     edTaxDeducted   = presNums[4] || 0;
-    nisDeducted     = presNums[5] || 0;
+    if (presNums.length >= 8) {
+      nisDeducted = presNums[7] || presNums[6] || 0;
+    } else if (presNums.length === 7) {
+      nisDeducted = presNums[6] || presNums[5] || 0;
+    } else {
+      nisDeducted = presNums[5] || 0;
+    }
   } else {
     // Fallback for labeled layouts where no "Present Employment" row marker appears
-    grossEmoluments = extractLabeledAmount(rawText, /\bGROSS\s+PAY\b/);
+    grossEmoluments = extractLabeledAmount(rawText, /\bGROSS\s+PAY\.?\b/);
     payeDeducted    = extractLabeledAmount(rawText, /\bINCOME\s+TAX\b/);
     pensionDeducted = extractLabeledAmount(rawText, /\b(?:COMPANY\s+)?SUPERANNUATION\b/);
     nhtDeducted     = extractLabeledAmount(rawText, /\bN\.?H\.?T\.?\b/);
     edTaxDeducted   = extractLabeledAmount(rawText, /\bEDUCATION\s+TAX\b/);
     nisDeducted     = extractLabeledAmount(rawText, /\bTOTAL\s+N\.?\s*I\.?\s*S\.?\b/);
+  }
+
+  // Secondary fallback from the Bizpay TOTALS bar ("PAY (2) - (4)", "DEDUCTIONS", "TAX DEDUCTED")
+  if (!grossEmoluments) {
+    const totalsPay = extractRowNumbers(lines, /\bPAY\s*\(\s*2\s*\)\s*[-–]\s*\(\s*4\s*\)/i, 4);
+    if (totalsPay.length) {
+      grossEmoluments = totalsPay[0] || 0;
+      if (!nisDeducted && totalsPay[1]) nisDeducted = totalsPay[1];
+      if (!payeDeducted && totalsPay[3]) payeDeducted = totalsPay[3];
+    }
   }
 
   return {

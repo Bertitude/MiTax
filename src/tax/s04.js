@@ -361,6 +361,12 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
     })
     .filter(t => t.keywords.length > 0);
 
+  const catNameById = new Map(
+    (lmCategories || [])
+      .filter(c => c && c.id != null && c.name)
+      .map(c => [String(c.id), c.name])
+  );
+
   for (const tx of allTransactions) {
     // resolveTxAmount: sign from `amount` (honors debit_as_negative), magnitude
     // from `to_base` when present (correct multi-currency conversion) — see
@@ -371,7 +377,11 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
     if (!amount) continue;
 
     const { bucket, source } = classify(tx);
-    const categoryLabel = tx.category_name || tx.category || 'Uncategorized';
+    const categoryLabel =
+      (tx.category_id != null && catNameById.get(String(tx.category_id))) ||
+      tx.category_name ||
+      tx.category ||
+      'Uncategorized';
 
     const rowKey = tx.category_id != null ? String(tx.category_id) : `(uncategorized)|${bucket}`;
     let row = catRows.get(rowKey);

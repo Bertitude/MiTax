@@ -75,3 +75,31 @@ test('parseP24Text: handles reflowed multi-line rows and non-zero previous emplo
   assert.equal(parsed.edTaxDeducted, 76_950);
   assert.equal(parsed.nisDeducted, 108_000);
 });
+
+test('parseP24Text: handles 8-column Bizpay row (FRC + WAGEL REL. + TOTAL N.I.S.) and wrapped PRESENT EMPLOYMENT', () => {
+  const realBizpay = `
+    Certificate of Pay and Tax Deducted (P24)
+    P9 - P24 - C7
+    EMPLOYEE NAME  N.I.S. NUMBER  TAX REGISTRATION NO.  TAX YEAR
+    Eytle, Kaiel   G850786        112949045             2023
+    GROSS PAY. INCOME TAX COMPANY SUPERANNUATION NATIONAL HOUSING TRUST EDUCATION TAX FRC WAGEL REL. TOTAL N.I.S.
+    (1)
+    PREVIOUS EMPLOYMENT $0.00 $0.00 $0.00 $0.00 $0.00 $0.00 $0.00
+    (2) $2,400,000.00 $206,976.00 $0.00 $48,000.00 $52,380.00 52.00 $72,000.00 $72,000.00
+    PRESENT
+    EMPLOYMENT
+    TOTALS
+    PAY (2) - (4) $2,400,000.00 DEDUCTIONS $72,000.00 TAXABLE PAY $2,328,000.00 TAX DEDUCTED $206,976.00
+    year ended 31.12.2023
+  `;
+
+  const parsed = parseP24Text(realBizpay);
+
+  assert.equal(parsed.taxYear, 2023);
+  assert.equal(parsed.grossEmoluments, 2_400_000);
+  assert.equal(parsed.payeDeducted, 206_976);
+  assert.equal(parsed.pensionDeducted, 0);
+  assert.equal(parsed.nhtDeducted, 48_000);
+  assert.equal(parsed.edTaxDeducted, 52_380);
+  assert.equal(parsed.nisDeducted, 72_000);
+});
