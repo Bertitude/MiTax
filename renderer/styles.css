@@ -1016,3 +1016,121 @@ tr.dupe-row:hover td { background: rgba(210,153,34,0.14); }
   margin-left: 4px;
   font-size: 10px;
 }
+
+/* ─── S04 Expense Drilldown & Live Category Editor ─────────────────────── */
+.drilldown-clickable {
+  cursor: pointer;
+  border-radius: 5px;
+  transition: background 0.14s ease;
+}
+.drilldown-clickable:hover {
+  background: rgba(88,166,255,0.09) !important;
+}
+.drilldown-hint {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 11px;
+  opacity: 0.55;
+  transition: opacity 0.14s ease;
+}
+.drilldown-clickable:hover .drilldown-hint {
+  opacity: 1;
+}
+.expense-breakdown-wrap {
+  margin: 4px 0 10px 14px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--border);
+  background: rgba(255,255,255,0.015);
+  border-radius: 0 6px 6px 0;
+}
+.expense-breakdown-header {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 4px;
+}
+.expense-breakdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 6px;
+  font-size: 12px;
+  border-bottom: 1px dashed rgba(48,54,61,0.4);
+}
+.expense-breakdown-row:last-child { border-bottom: none; }
+.expense-breakdown-count {
+  font-size: 10px;
+  color: var(--text-muted);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0 6px;
+  margin-left: 6px;
+}
+.field-map-row.drilldown-clickable {
+  padding-left: 6px;
+  padding-right: 6px;
+  margin-left: -6px;
+  margin-right: -6px;
+}
+#tx-drilldown-table th {
+  text-align: left;
+  padding: 7px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border-bottom: 1px solid var(--border);
+}
+#tx-drilldown-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid rgba(48,54,61,0.45);
+  vertical-align: middle;
+}
+#tx-drilldown-table tbody tr:hover td {
+  background: rgba(88,166,255,0.04);
+}
+.tx-drilldown-select {
+  background: var(--surface2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  width: 100%;
+  cursor: pointer;
+}
+.tx-drilldown-select:focus { outline: 1px solid var(--accent); }
+.tx-drilldown-select:disabled { opacity: 0.55; cursor: not-allowed; }
+.tx-drilldown-cat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tx-drilldown-feedback {
+  font-size: 10.5px;
+  min-height: 14px;
+  line-height: 1.2;
+}
+.tx-drilldown-feedback.saving { color: var(--text-muted); }
+.tx-drilldown-feedback.saved  { color: var(--accent2); font-weight: 600; }
+.tx-drilldown-feedback.error  { color: var(--warn); font-weight: 600; }
+.tx-drilldown-refund {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--accent2);
+  background: rgba(63,185,80,0.14);
+  border: 1px solid rgba(63,185,80,0.3);
+  border-radius: 4px;
+  padding: 0 5px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+#tx-drilldown-regen-btn.has-changes {
+  box-shadow: 0 0 0 2px rgba(88,166,255,0.35);
+}

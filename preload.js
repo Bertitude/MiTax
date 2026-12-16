@@ -19,7 +19,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   processPayees: ({ transactions, existingPayees }) => ipcRenderer.invoke('process-payees', { transactions, existingPayees }),
 
   // LunchMoney Categories
-  getLMCategories: () => ipcRenderer.invoke('get-lm-categories'),
+  getLMCategories:  ()        => ipcRenderer.invoke('get-lm-categories'),
+  updateTxCategory: (payload) => ipcRenderer.invoke('lm:update-tx-category', payload),
 
   // Upload Transactions
   uploadTransactions: (payload) => ipcRenderer.invoke('upload-transactions', payload),

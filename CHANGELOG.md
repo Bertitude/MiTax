@@ -4,6 +4,16 @@ All notable changes to MiTax are documented here.
 
 ---
 
+## [1.5.5] — 2026-12-16
+
+### Added
+- **Clickable S04 Expense Drilldown & Live LunchMoney Category Editor (`src/tax/s04.js`, `main.js`, `preload.js`, `renderer/`):**
+  - Attached per-category `deductions.transactionsByCategory` and per-line `schedule1.lines[i].transactions` (sorted largest-first) to every S04 report so users can audit the exact transactions backing any expense figure.
+  - Added clickable **Allowable Expenses Breakdown** rows in the S04 report (and expense rows in the Classification Audit table) plus clickable **Schedule 1 (`S1-08..S1-37`)** and `S1-37` sub-item rows in the TAJ Field Guide, opening `#tx-drilldown-modal`.
+  - Added inline LunchMoney category editing via new IPC `lm:update-tx-category` (`updateTransaction(apiKey, id, { category_id })`) with live `✓ Saved` feedback, offline read-only guard, and a one-click `↻ Regenerate S04` button once changes are saved.
+
+---
+
 ## [1.5.4] — 2026-12-16
 
 ### Fixed

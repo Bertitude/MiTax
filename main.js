@@ -672,6 +672,26 @@ handle('get-lm-categories', async () => {
   }
 });
 
+handle('lm:update-tx-category', async (event, { id, categoryId } = {}) => {
+  try {
+    const apiKey = activeApiKey();
+    if (!apiKey) return { success: false, error: 'Not connected to LunchMoney' };
+    const txId = Number(id);
+    if (!Number.isInteger(txId)) return { success: false, error: 'Invalid transaction ID' };
+    const cleanCatId = (categoryId === null || categoryId === undefined || categoryId === '')
+      ? null
+      : Number(categoryId);
+    if (cleanCatId !== null && !Number.isInteger(cleanCatId)) {
+      return { success: false, error: 'Invalid category ID' };
+    }
+    const { updateTransaction } = require('./src/lunchmoney');
+    await updateTransaction(apiKey, txId, { category_id: cleanCatId });
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
 // ─── IPC: CSV Export ────────────────────────────────────────────────────────
 handle('export-csv', async (event, { transactions, filename }) => {
   try {

@@ -3060,10 +3060,15 @@ function buildClassificationSection(report) {
   if (!c || !c.rows || !c.rows.length) return '';
   const fmt = v => `$${Number(v || 0).toLocaleString('en-JM', { minimumFractionDigits: 2 })}`;
 
+  const txByCat = report.deductions?.transactionsByCategory || {};
   const rows = c.rows.map(r => {
     const flagged = r.source === 'keyword' || r.bucket === 'unclassified';
-    return `<tr${flagged ? ' style="background:rgba(210,153,34,0.08);"' : ''}>
-      <td style="padding:5px 8px;">${escHtml(r.category)}</td>
+    const hasDrilldown = r.bucket === 'expense' && Array.isArray(txByCat[r.category]) && txByCat[r.category].length > 0;
+    const rowAttrs = hasDrilldown
+      ? ` class="drilldown-clickable" data-drilldown-cat="${escAttr(r.category)}" title="Click to inspect backing transactions"`
+      : '';
+    return `<tr${rowAttrs}${flagged ? ' style="background:rgba(210,153,34,0.08);"' : ''}>
+      <td style="padding:5px 8px;">${escHtml(r.category)}${hasDrilldown ? '<span class="drilldown-hint" aria-hidden="true">🔍</span>' : ''}</td>
       <td style="padding:5px 8px;white-space:nowrap;">${escHtml(CLASSIFY_BUCKET_LABELS[r.bucket] || r.bucket)}</td>
       <td style="padding:5px 8px;white-space:nowrap;color:${r.source === 'keyword' ? 'var(--warn)' : 'var(--text-muted)'};">${escHtml(CLASSIFY_SOURCE_LABELS[r.source] || r.source)}</td>
       <td style="padding:5px 8px;text-align:right;">${r.credits ? fmt(r.credits) : '—'}</td>
@@ -3129,6 +3134,28 @@ function renderTaxReport(report) {
     .map(m => MONTH_NAMES[(Number(m) || 1) - 1] || String(m))
     .join(', ');
 
+  const expenseBreakdownEntries = Object.entries(report.deductions?.expenseBreakdown || {})
+    .filter(([, amt]) => Number(amt) > 0)
+    .sort((a, b) => Number(b[1]) - Number(a[1]));
+  const txByCategory = report.deductions?.transactionsByCategory || {};
+  const expenseBreakdownHtml = expenseBreakdownEntries.length ? `
+    <div class="expense-breakdown-wrap">
+      <div class="expense-breakdown-header">Allowable Expenses Breakdown — click any category to inspect transactions</div>
+      ${expenseBreakdownEntries.map(([catName, amt]) => {
+        const catTxs = Array.isArray(txByCategory[catName]) ? txByCategory[catName] : [];
+        const clickable = catTxs.length > 0;
+        return `
+          <div class="expense-breakdown-row${clickable ? ' drilldown-clickable' : ''}"${clickable ? ` data-drilldown-cat="${escAttr(catName)}" title="Click to inspect ${catTxs.length} backing transaction${catTxs.length === 1 ? '' : 's'}"` : ''}>
+            <span>
+              ${escHtml(catName)}
+              ${catTxs.length ? `<span class="expense-breakdown-count">${catTxs.length} txn${catTxs.length === 1 ? '' : 's'}</span><span class="drilldown-hint" aria-hidden="true">🔍</span>` : ''}
+            </span>
+            <span class="tax-amount" style="font-size:12px;">${fmt(amt)}</span>
+          </div>
+        `;
+      }).join('')}
+    </div>` : '';
+
   wrap.innerHTML = `
     <div class="card">
       ${report.dataWarning ? `
@@ -3187,6 +3214,7 @@ function renderTaxReport(report) {
       </div>
       <div class="tax-section"><div class="card-title">Part B — Allowable Deductions &amp; Statutory Income</div>
         <div class="tax-row"><span>Allowable Business Expenses (Actual)</span><span class="tax-amount">− ${fmt(report.deductions.allowableBusinessExpenses)}</span></div>
+        ${expenseBreakdownHtml}
         <div class="tax-row"><span>Self-Employed Net Profit (pre-NIS)</span><span class="tax-amount">${fmt(seNetProfit)}</span></div>
         <div class="tax-row"><span>Less: Self-Employed NIS (6%)</span><span class="tax-amount">− ${fmt(report.contributions.nis)}</span></div>
         <div class="tax-row" style="font-weight:600;"><span>Self-Employed Statutory Income (pre-loss)</span><span class="tax-amount">${fmt(seStatutory)}</span></div>
@@ -3350,6 +3378,196 @@ function renderTaxReport(report) {
   document.getElementById('export-pdf-btn').addEventListener('click', () => exportS04PDF(report));
   document.getElementById('export-pnl-pdf-btn').addEventListener('click', () => exportPnLPDF(report));
   document.getElementById('export-sched1-csv-btn').addEventListener('click', () => exportSchedule1CSV(report));
+
+  // Wire clickable expense breakdown & classification rows -> drilldown modal
+  wrap.querySelectorAll('[data-drilldown-cat]').forEach(el => {
+    el.addEventListener('click', () => {
+      const catName = el.dataset.drilldownCat;
+      const txs = report.deductions?.transactionsByCategory?.[catName] || [];
+      if (!txs.length) return;
+      openTxDrilldownModal({ title: catName, transactions: txs });
+    });
+  });
+}
+
+// ─── S04 Expense Transaction Drilldown & Live Category Editor ───────────────
+
+let _txDrilldownWired = false;
+let _txDrilldownChanges = 0;
+
+function ensureTxDrilldownModalWired() {
+  if (_txDrilldownWired) return;
+  _txDrilldownWired = true;
+  const modal    = document.getElementById('tx-drilldown-modal');
+  const closeBtn = document.getElementById('tx-drilldown-close-btn');
+  const regenBtn = document.getElementById('tx-drilldown-regen-btn');
+  if (!modal) return;
+
+  const closeModal = () => modal.classList.remove('open');
+  if (closeBtn) closeBtn.addEventListener('click', closeModal);
+  modal.addEventListener('click', e => {
+    if (e.target.id === 'tx-drilldown-modal') closeModal();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && modal.classList.contains('open')) closeModal();
+  });
+  if (regenBtn) {
+    regenBtn.addEventListener('click', () => {
+      closeModal();
+      generateTax();
+    });
+  }
+}
+
+async function openTxDrilldownModal({ title, transactions }) {
+  ensureTxDrilldownModalWired();
+  const modal    = document.getElementById('tx-drilldown-modal');
+  const titleEl  = document.getElementById('tx-drilldown-title');
+  const subEl    = document.getElementById('tx-drilldown-subtitle');
+  const tbody    = document.getElementById('tx-drilldown-tbody');
+  const statusEl = document.getElementById('tx-drilldown-status');
+  const regenBtn = document.getElementById('tx-drilldown-regen-btn');
+  if (!modal || !tbody) return;
+
+  const txs = Array.isArray(transactions) ? transactions : [];
+  _txDrilldownChanges = 0;
+  if (regenBtn) {
+    regenBtn.disabled = true;
+    regenBtn.classList.remove('has-changes');
+  }
+  if (statusEl) statusEl.textContent = '';
+
+  const netTotal = txs.reduce((s, t) => s + (t.isRefund ? -Number(t.amount || 0) : Number(t.amount || 0)), 0);
+  const fmt = v => `$${Number(v || 0).toLocaleString('en-JM', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (titleEl) {
+    titleEl.textContent = `🔍 ${title} (${txs.length} transaction${txs.length === 1 ? '' : 's'} · ${fmt(Math.max(0, netTotal))} JMD)`;
+  }
+
+  // Ensure LunchMoney categories are cached when connected
+  if (state.connected && !state.lmCategories.length) {
+    try {
+      const catsRes = await window.electronAPI.getLMCategories();
+      if (catsRes && catsRes.success) state.lmCategories = catsRes.data || [];
+    } catch (_) { /* degrade gracefully */ }
+  }
+
+  const leafCats = (state.lmCategories || []).filter(c => c && !c.is_group);
+  const selectableCats = (leafCats.length ? leafCats : (state.lmCategories || []))
+    .filter(c => c && c.id != null)
+    .slice()
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+
+  const canEdit = Boolean(state.connected);
+  if (subEl) {
+    subEl.textContent = canEdit
+      ? "Change a transaction's LunchMoney category inline — updates live in LunchMoney."
+      : 'Offline / LunchMoney not connected — connect LunchMoney in Settings to edit categories inline.';
+  }
+
+  if (!txs.length) {
+    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:20px;">No backing transactions found.</td></tr>';
+    modal.classList.add('open');
+    return;
+  }
+
+  const buildCatOptions = (selectedId) => {
+    const selStr = selectedId != null ? String(selectedId) : '';
+    const hasMatch = selStr && selectableCats.some(c => String(c.id) === selStr);
+    let html = `<option value=""${!selStr ? ' selected' : ''}>— Uncategorized —</option>`;
+    if (selStr && !hasMatch) {
+      html += `<option value="${escAttr(selStr)}" selected>Category #${escHtml(selStr)}</option>`;
+    }
+    for (const c of selectableCats) {
+      const idStr = String(c.id);
+      html += `<option value="${escAttr(idStr)}"${idStr === selStr ? ' selected' : ''}>${escHtml(c.name)}</option>`;
+    }
+    return html;
+  };
+
+  tbody.innerHTML = txs.map((tx, idx) => {
+    const curVal = tx.category_id != null ? String(tx.category_id) : '';
+    const origInfo = (tx.currency && String(tx.currency).toUpperCase() !== 'JMD' && tx.originalAmount != null)
+      ? `<div style="font-size:10.5px;color:var(--text-muted);">${escHtml(String(tx.originalAmount))} ${escHtml(String(tx.currency).toUpperCase())}</div>`
+      : '';
+    const metaBits = [tx.notes, tx.account].filter(Boolean);
+    const selectDisabledAttr = canEdit ? '' : ' disabled title="Connect LunchMoney to edit categories"';
+    return `
+      <tr data-tx-idx="${idx}">
+        <td style="white-space:nowrap;color:var(--text-muted);font-family:monospace;font-size:11.5px;">${escHtml(tx.date || '—')}</td>
+        <td>
+          <div style="font-weight:500;">${escHtml(tx.payee || '(No payee)')}${tx.isRefund ? '<span class="tx-drilldown-refund">Refund</span>' : ''}</div>
+          ${metaBits.length ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;word-break:break-word;">${escHtml(metaBits.join(' · '))}</div>` : ''}
+        </td>
+        <td style="text-align:right;font-family:monospace;font-weight:600;white-space:nowrap;color:${tx.isRefund ? 'var(--accent2)' : 'var(--text)'};">
+          ${tx.isRefund ? '− ' : ''}${fmt(tx.amount)}
+          ${origInfo}
+        </td>
+        <td>
+          <div class="tx-drilldown-cat-cell">
+            <select class="tx-drilldown-select" data-tx-idx="${idx}" data-prev-val="${escAttr(curVal)}"${selectDisabledAttr}>
+              ${buildCatOptions(tx.category_id)}
+            </select>
+            <span class="tx-drilldown-feedback" data-feedback-idx="${idx}"></span>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  if (canEdit) {
+    tbody.querySelectorAll('.tx-drilldown-select').forEach(sel => {
+      sel.addEventListener('change', async () => {
+        const idx      = Number(sel.dataset.txIdx);
+        const tx       = txs[idx];
+        const prevVal  = sel.dataset.prevVal ?? '';
+        const nextVal  = sel.value;
+        const catId    = nextVal === '' ? null : Number(nextVal);
+        const fbEl     = tbody.querySelector(`[data-feedback-idx="${idx}"]`);
+
+        if (!tx || tx.id == null) {
+          sel.value = prevVal;
+          toast('Cannot update transaction without a LunchMoney ID.', 'error');
+          return;
+        }
+
+        sel.disabled = true;
+        if (fbEl) {
+          fbEl.className = 'tx-drilldown-feedback saving';
+          fbEl.textContent = 'Saving…';
+        }
+
+        const res = await window.electronAPI.updateTxCategory({ id: tx.id, categoryId: catId });
+        sel.disabled = false;
+
+        if (res && res.success) {
+          tx.category_id = catId;
+          sel.dataset.prevVal = nextVal;
+          _txDrilldownChanges++;
+          if (fbEl) {
+            fbEl.className = 'tx-drilldown-feedback saved';
+            fbEl.textContent = '✓ Saved';
+          }
+          if (regenBtn) {
+            regenBtn.disabled = false;
+            regenBtn.classList.add('has-changes');
+          }
+          if (statusEl) {
+            statusEl.textContent = `${_txDrilldownChanges} category change${_txDrilldownChanges === 1 ? '' : 's'} saved — click Regenerate S04 to refresh figures.`;
+          }
+        } else {
+          sel.value = prevVal;
+          const errMsg = (res && res.error) || 'Update failed';
+          if (fbEl) {
+            fbEl.className = 'tx-drilldown-feedback error';
+            fbEl.textContent = `✗ ${errMsg}`;
+          }
+          toast(`Category update failed: ${errMsg}`, 'error');
+        }
+      });
+    });
+  }
+
+  modal.classList.add('open');
 }
 
 function buildBarChart(months) {
@@ -4898,10 +5116,11 @@ function extractS04GuideData(report, profile = {}) {
   const rawSched1Lines = Array.isArray(r.schedule1?.lines) ? r.schedule1.lines : [];
   const schedule1Lines = rawSched1Lines
     .map(item => ({
-      line:       Number(item.line),
-      label:      item.label || (SCHEDULE1_EXPENSE_LINES.find(l => l.line === Number(item.line))?.label) || `Line ${item.line}`,
-      amount:     Number(item.amount ?? item.total ?? 0),
-      categories: Array.isArray(item.categories) ? item.categories : [],
+      line:         Number(item.line),
+      label:        item.label || (SCHEDULE1_EXPENSE_LINES.find(l => l.line === Number(item.line))?.label) || `Line ${item.line}`,
+      amount:       Number(item.amount ?? item.total ?? 0),
+      categories:   Array.isArray(item.categories) ? item.categories : [],
+      transactions: Array.isArray(item.transactions) ? item.transactions : [],
     }))
     .filter(item => item.amount > 0)
     .sort((a, b) => a.line - b.line);
@@ -5111,14 +5330,21 @@ function buildFieldMappingCard(report) {
     numInputRow('S1-01', 'Gross Receipts / Sales / Income  [Open Schedule 1 from Line 01]', d.businessGross),
   ];
   if (d.schedule1Lines.length) {
+    const txByCatMap = report.deductions?.transactionsByCategory || {};
     for (const item of d.schedule1Lines) {
-      sched1InputRows.push(
-        numInputRow(`S1-${String(item.line).padStart(2, '0')}`, item.label, item.amount)
-      );
+      const s1Row = numInputRow(`S1-${String(item.line).padStart(2, '0')}`, item.label, item.amount);
+      if (item.transactions && item.transactions.length > 0) {
+        s1Row.drilldownSched1Line = item.line;
+      }
+      sched1InputRows.push(s1Row);
       if (item.line === 37 && item.categories.length > 0) {
         const nonZeroCats = item.categories.filter(c => Number(c.amount || 0) > 0);
         for (const c of nonZeroCats) {
-          sched1InputRows.push(subItemRow(c.category || 'Other', c.amount));
+          const sub = subItemRow(c.category || 'Other', c.amount);
+          if (c.category && Array.isArray(txByCatMap[c.category]) && txByCatMap[c.category].length > 0) {
+            sub.drilldownCat = c.category;
+          }
+          sched1InputRows.push(sub);
         }
         if (d.otherExpensesList) {
           sched1InputRows.push(
@@ -5348,12 +5574,16 @@ function buildFieldMappingCard(report) {
     } else {
       actionHtml = '<span class="field-map-auto">Auto</span>';
     }
-    const rowClasses = ['field-map-row', row.rowCls].filter(Boolean).join(' ');
+    const hasDrilldown = Boolean(row.drilldownSched1Line || row.drilldownCat);
+    const rowClasses = ['field-map-row', row.rowCls, hasDrilldown ? 'drilldown-clickable' : ''].filter(Boolean).join(' ');
     const valClasses = ['field-map-value', row.cls].filter(Boolean).join(' ');
+    const drillAttrs = row.drilldownSched1Line
+      ? ` data-drilldown-sched1="${escAttr(row.drilldownSched1Line)}" title="Click to inspect backing transactions"`
+      : (row.drilldownCat ? ` data-drilldown-cat="${escAttr(row.drilldownCat)}" title="Click to inspect backing transactions"` : '');
     return `
-      <div class="${escAttr(rowClasses)}">
+      <div class="${escAttr(rowClasses)}"${drillAttrs}>
         <span class="field-map-line">${escHtml(row.line)}</span>
-        <span class="field-map-label">${escHtml(row.label)}</span>
+        <span class="field-map-label">${escHtml(row.label)}${hasDrilldown ? '<span class="drilldown-hint" aria-hidden="true">🔍</span>' : ''}</span>
         <span class="${escAttr(valClasses)}">${escHtml(row.value)}</span>
         ${actionHtml}
       </div>
@@ -5444,12 +5674,34 @@ function buildFieldMappingCard(report) {
 
   // Wire copy buttons
   card.querySelectorAll('.field-map-copy').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       navigator.clipboard.writeText(btn.dataset.value).then(() => {
         btn.textContent = 'Copied!';
         btn.classList.add('copied');
         setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('copied'); }, 1800);
       });
+    });
+  });
+
+  // Wire clickable Schedule 1 rows & S1-37 sub-item rows -> drilldown modal
+  card.querySelectorAll('.field-map-row.drilldown-clickable').forEach(rowEl => {
+    rowEl.addEventListener('click', (e) => {
+      if (e.target.closest('.field-map-copy')) return;
+      if (rowEl.dataset.drilldownSched1) {
+        const lineNum = Number(rowEl.dataset.drilldownSched1);
+        const item = d.schedule1Lines.find(l => l.line === lineNum);
+        if (!item || !item.transactions.length) return;
+        openTxDrilldownModal({
+          title: `Schedule 1 Line ${String(lineNum).padStart(2, '0')} — ${item.label}`,
+          transactions: item.transactions,
+        });
+      } else if (rowEl.dataset.drilldownCat) {
+        const catName = rowEl.dataset.drilldownCat;
+        const txs = report.deductions?.transactionsByCategory?.[catName] || [];
+        if (!txs.length) return;
+        openTxDrilldownModal({ title: catName, transactions: txs });
+      }
     });
   });
 
@@ -5502,6 +5754,28 @@ function buildPrintHTML(report, profile = {}) {
   const overlapMonthNames = p24Overlaps
     .map(m => MONTH_NAMES[(Number(m) || 1) - 1] || String(m))
     .join(', ');
+
+  const expenseBreakdownEntries = Object.entries(report.deductions?.expenseBreakdown || {})
+    .filter(([, amt]) => Number(amt) > 0)
+    .sort((a, b) => Number(b[1]) - Number(a[1]));
+  const txByCategory = report.deductions?.transactionsByCategory || {};
+  const expenseBreakdownHtml = expenseBreakdownEntries.length ? `
+    <div class="expense-breakdown-wrap">
+      <div class="expense-breakdown-header">Allowable Expenses Breakdown — click any category to inspect transactions</div>
+      ${expenseBreakdownEntries.map(([catName, amt]) => {
+        const catTxs = Array.isArray(txByCategory[catName]) ? txByCategory[catName] : [];
+        const clickable = catTxs.length > 0;
+        return `
+          <div class="expense-breakdown-row${clickable ? ' drilldown-clickable' : ''}"${clickable ? ` data-drilldown-cat="${escAttr(catName)}" title="Click to inspect ${catTxs.length} backing transaction${catTxs.length === 1 ? '' : 's'}"` : ''}>
+            <span>
+              ${escHtml(catName)}
+              ${catTxs.length ? `<span class="expense-breakdown-count">${catTxs.length} txn${catTxs.length === 1 ? '' : 's'}</span><span class="drilldown-hint" aria-hidden="true">🔍</span>` : ''}
+            </span>
+            <span class="tax-amount" style="font-size:12px;">${fmt(amt)}</span>
+          </div>
+        `;
+      }).join('')}
+    </div>` : '';
 
   const is2021        = d.year <= 2021;
   const bOutsideLine  = is2021 ? 'B38/44' : 'B38/45';

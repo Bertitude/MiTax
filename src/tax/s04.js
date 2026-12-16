@@ -322,6 +322,7 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
 
   const expenses = { total: 0, breakdown: {} };
   const expenseCategoryMapping = {};
+  const expenseTransactionsByCategory = {};
 
   // Track how many transactions used converted vs original amounts
   let convertedCount = 0;
@@ -427,11 +428,31 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
     if (tx.category_id != null && userCategoryMappings[String(tx.category_id)]) {
       expenseCategoryMapping[categoryLabel] = userCategoryMappings[String(tx.category_id)];
     }
+    if (!expenseTransactionsByCategory[categoryLabel]) {
+      expenseTransactionsByCategory[categoryLabel] = [];
+    }
+    expenseTransactionsByCategory[categoryLabel].push({
+      id:             tx.id,
+      date:           tx.date,
+      payee:          tx.payee || '',
+      notes:          tx.notes || '',
+      amount:         roundJMD(Math.abs(amount)),
+      isRefund:       amount > 0,
+      currency:       tx.currency || 'JMD',
+      originalAmount: tx.original_amount ?? null,
+      category_id:    tx.category_id ?? null,
+      category:       categoryLabel,
+      account:        tx.account_name || tx.asset_name || '',
+    });
     if (amount < 0) {
       expenses.breakdown[categoryLabel] = (expenses.breakdown[categoryLabel] || 0) + Math.abs(amount);
     } else {
       expenses.breakdown[categoryLabel] = (expenses.breakdown[categoryLabel] || 0) - amount;
     }
+  }
+
+  for (const k of Object.keys(expenseTransactionsByCategory)) {
+    expenseTransactionsByCategory[k].sort((a, b) => b.amount - a.amount);
   }
 
   // Finalize Connected Persons summary (floor at 0, keep only entries with activity)
@@ -477,7 +498,7 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
 
   // ─── Schedule 1 Page 1 Breakdown (Lines 8–37) ────────────────────────────
   const schedule1ByLine = new Map(
-    SCHEDULE1_EXPENSE_LINES.map(({ line, label }) => [line, { line, label, amountCents: 0, categories: [] }])
+    SCHEDULE1_EXPENSE_LINES.map(({ line, label }) => [line, { line, label, amountCents: 0, categories: [], transactions: [] }])
   );
   for (const [categoryLabel, rawAmount] of Object.entries(expenses.breakdown)) {
     const amtCents = toCents(rawAmount);
@@ -486,6 +507,9 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
     const entry = schedule1ByLine.get(lineNum) || schedule1ByLine.get(37);
     entry.amountCents += amtCents;
     entry.categories.push({ category: categoryLabel, amount: fromCents(amtCents) });
+    if (expenseTransactionsByCategory[categoryLabel]) {
+      entry.transactions.push(...expenseTransactionsByCategory[categoryLabel]);
+    }
   }
   if (manualData.additionalExpenses && toCents(manualData.additionalExpenses) > 0) {
     const addCents = toCents(manualData.additionalExpenses);
@@ -493,11 +517,12 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
     otherEntry.amountCents += addCents;
     otherEntry.categories.push({ category: 'Additional Expenses (Manual)', amount: fromCents(addCents) });
   }
-  const schedule1AllLines = [...schedule1ByLine.values()].map(({ line, label, amountCents, categories: cats }) => ({
+  const schedule1AllLines = [...schedule1ByLine.values()].map(({ line, label, amountCents, categories: cats, transactions: txs }) => ({
     line,
     label,
     amount: fromCents(amountCents),
     categories: cats,
+    transactions: [...txs].sort((a, b) => b.amount - a.amount),
   }));
   const schedule1PopulatedLines = schedule1AllLines.filter(l => l.amount > 0);
   const schedule1TotalCents = [...schedule1ByLine.values()].reduce((s, l) => s + l.amountCents, 0);
@@ -757,6 +782,7 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
       expenseBreakdown: Object.fromEntries(
         Object.entries(expenses.breakdown).map(([k, v]) => [k, roundJMD(v)])
       ),
+      transactionsByCategory: expenseTransactionsByCategory,
       actualExpenses: allowableExpenses,
       methodUsed: 'Actual',
     },

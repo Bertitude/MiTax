@@ -1020,6 +1020,36 @@
   </div>
 </div>
 
+<!-- ════════════════════════════════════════════════════════════════════════
+     MODAL: S04 Expense Transaction Drilldown & Live Category Editor
+════════════════════════════════════════════════════════════════════════ -->
+<div class="modal-backdrop" id="tx-drilldown-modal">
+  <div class="modal" style="width:760px;max-width:95vw;max-height:85vh;display:flex;flex-direction:column;">
+    <div class="modal-title" id="tx-drilldown-title" style="margin-bottom:4px;">🔍 Expense Transactions</div>
+    <p id="tx-drilldown-subtitle" style="font-size:12px;color:var(--text-muted);margin:0 0 12px;">
+      Change a transaction's LunchMoney category inline — updates live in LunchMoney.
+    </p>
+    <div class="table-wrap" style="flex:1;overflow-y:auto;">
+      <table id="tx-drilldown-table" style="width:100%;border-collapse:collapse;font-size:12px;">
+        <thead style="position:sticky;top:0;background:var(--surface);z-index:1;">
+          <tr>
+            <th style="width:94px;">Date</th>
+            <th>Payee &amp; Notes</th>
+            <th style="width:128px;text-align:right;">Amount (JMD)</th>
+            <th style="width:220px;">LunchMoney Category</th>
+          </tr>
+        </thead>
+        <tbody id="tx-drilldown-tbody"></tbody>
+      </table>
+    </div>
+    <div class="modal-footer" style="padding-top:12px;border-top:1px solid var(--border);align-items:center;">
+      <span id="tx-drilldown-status" style="flex:1;font-size:12px;color:var(--text-muted);"></span>
+      <button class="btn btn-primary" id="tx-drilldown-regen-btn" disabled>↻ Regenerate S04</button>
+      <button class="btn btn-secondary" id="tx-drilldown-close-btn">Close</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast-container"></div>
 
 <!-- ─── First-Run Welcome Modal ──────────────────────────────────── -->

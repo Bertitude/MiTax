@@ -1091,3 +1091,82 @@ test('generateS04: connectedPersons tallies exact income & net expenditure, sets
   assert.equal(noActivity.connectedPersons.hasTransactions, false);
   assert.deepEqual(noActivity.connectedPersons.entries, []);
 });
+
+test('v1.5.5: deductions.transactionsByCategory and schedule1.lines[i].transactions populate sorted largest-first', async () => {
+  const categories = [
+    { id: 10, name: 'Client Income', is_income: true, exclude_from_totals: false },
+    { id: 20, name: 'Business — Software & Licenses', is_income: false, exclude_from_totals: false },
+    { id: 21, name: 'Business — Advertising & Marketing', is_income: false, exclude_from_totals: false },
+    { id: 22, name: 'Business — Misc Operations', is_income: false, exclude_from_totals: false },
+    { id: 23, name: 'Business — General Supplies', is_income: false, exclude_from_totals: false },
+  ];
+
+  const transactions = [
+    { id: 1, date: '2025-01-10', payee: 'Client A', amount: 2_000_000, category_id: 10 },
+    // Software & Licenses (Schedule 1 Line 33)
+    { id: 101, date: '2025-02-01', payee: 'Figma', notes: 'Design seat', amount: -12_000, currency: 'USD', original_amount: -75, category_id: 20, account_name: 'Wise USD' },
+    { id: 102, date: '2025-03-15', payee: 'JetBrains', notes: 'Annual IDE', amount: -85_000, currency: 'JMD', category_id: 20, asset_name: 'NCB Visa' },
+    { id: 103, date: '2025-04-05', payee: 'JetBrains Refund', notes: 'Partial refund', amount: 5_000, currency: 'JMD', category_id: 20, asset_name: 'NCB Visa' },
+    // Advertising & Marketing (Schedule 1 Line 23)
+    { id: 201, date: '2025-05-01', payee: 'Meta Ads', amount: -15_000, category_id: 21 },
+    { id: 202, date: '2025-06-01', payee: 'Google Ads', amount: -42_500.5, category_id: 21 },
+    // Two categories that both land on Schedule 1 Line 37 (Other Expenses)
+    { id: 301, date: '2025-07-01', payee: 'Cloudflare', amount: -30_000, category_id: 22 },
+    { id: 302, date: '2025-08-01', payee: 'Stationery Co', amount: -8_500, category_id: 23 },
+  ];
+
+  const r = await generateS04({
+    year: 2025,
+    apiKey: null,
+    transactions,
+    categories,
+    userCategoryMappings: {
+      22: { isDeductible: true },
+      23: { isDeductible: true },
+    },
+  });
+
+  // 1. deductions.transactionsByCategory
+  assert.ok(r.deductions.transactionsByCategory);
+  const swTxs = r.deductions.transactionsByCategory['Business — Software & Licenses'];
+  assert.equal(swTxs.length, 3);
+  assert.deepEqual(swTxs.map(t => t.id), [102, 101, 103]);
+  assert.deepEqual(swTxs.map(t => t.amount), [85_000, 12_000, 5_000]);
+  assert.deepEqual(swTxs[0], {
+    id: 102,
+    date: '2025-03-15',
+    payee: 'JetBrains',
+    notes: 'Annual IDE',
+    amount: 85_000,
+    isRefund: false,
+    currency: 'JMD',
+    originalAmount: null,
+    category_id: 20,
+    category: 'Business — Software & Licenses',
+    account: 'NCB Visa',
+  });
+  assert.equal(swTxs[1].originalAmount, -75);
+  assert.equal(swTxs[1].currency, 'USD');
+  assert.equal(swTxs[1].account, 'Wise USD');
+  assert.equal(swTxs[2].isRefund, true);
+
+  const adTxs = r.deductions.transactionsByCategory['Business — Advertising & Marketing'];
+  assert.deepEqual(adTxs.map(t => t.id), [202, 201]);
+  assert.deepEqual(adTxs.map(t => t.amount), [42_500.5, 15_000]);
+
+  // 2. schedule1.lines[i].transactions sorted largest-first across all categories on that line
+  const line23 = r.schedule1.lines.find(l => l.line === 23);
+  assert.ok(line23, 'Schedule 1 Line 23 (Advertising) should be populated');
+  assert.deepEqual(line23.transactions.map(t => t.id), [202, 201]);
+  assert.deepEqual(line23.transactions.map(t => t.amount), [42_500.5, 15_000]);
+
+  const line33 = r.schedule1.lines.find(l => l.line === 33);
+  assert.ok(line33, 'Schedule 1 Line 33 (Software & Licenses) should be populated');
+  assert.deepEqual(line33.transactions.map(t => t.id), [102, 101, 103]);
+  assert.deepEqual(line33.transactions.map(t => t.amount), [85_000, 12_000, 5_000]);
+
+  const line37 = r.schedule1.lines.find(l => l.line === 37);
+  assert.ok(line37, 'Schedule 1 Line 37 (Other Expenses) should combine Misc Operations & General Supplies');
+  assert.deepEqual(line37.transactions.map(t => t.id), [301, 302]);
+  assert.deepEqual(line37.transactions.map(t => t.amount), [30_000, 8_500]);
+});
