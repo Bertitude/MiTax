@@ -4,6 +4,18 @@ All notable changes to MiTax are documented here.
 
 ---
 
+## [1.5.1] — 2026-12-16
+
+### Fixed
+- **TAJ Field Guide & PDF Export (exact 2021–2026 year-by-year alignment):**
+  - Updated **Step 1 (`General Information`)** to render the exact 2021 layout (omitting Contact Number, First Time Filing, and Accounts Prepared / Preparer fields introduced in 2022).
+  - Fixed **2021 Section B** shifted lines (`B38/44` Outside Island, `B46` Other Income, `B49` Total Income) and moved **Schedule 1 Page 1** (`Lines 1, 8–39`) ahead of Section B with `[Enter in Schedule 1]` / `[Auto]` hints.
+  - Fixed **2021–2022 Section F** shifted Refundable Credit lines (`F20` PAYE, `F22` Interest WHT, `F23` 3% Specified Services, `F28` Other Refundable, `F29` Total Refundable, `F30` Net Tax).
+  - Added editable **Step 5** P24 employer credit lines (`Schedule A, Sec C Line 10` NHT and `Schedule B, Sec C Line 9` NIS).
+  - Updated Field Guide **Copy** buttons to copy plain numeric values (`1234.56`) instead of formatted `"$1,234.56 JMD"` strings so values paste directly into TAJ numeric boxes.
+
+---
+
 ## [1.5.0] — 2026-12-16
 
 ### Added

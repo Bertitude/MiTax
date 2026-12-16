@@ -1,6 +1,6 @@
 {
   "name": "mitax",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "MiTax — LunchMoney statement importer with Jamaica S04 tax support",
   "main": "main.js",
   "scripts": {
