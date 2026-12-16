@@ -97,6 +97,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getForYear: (year)    => ipcRenderer.invoke('p24:get-for-year', year),
     delete:     (id)      => ipcRenderer.invoke('p24:delete',       id),
   },
+  parseP24Pdf: (filePath) => ipcRenderer.invoke('p24:parse-pdf', filePath),
 
   // File system
   openFileDialog:        ()         => ipcRenderer.invoke('open-file-dialog'),

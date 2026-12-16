@@ -90,8 +90,8 @@ jobs:
             # which we want to keep (it points at the correct release commit).
             gh release delete "$TAG" --repo "$REPO" --yes
           fi
-          gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes
-          echo "Created clean release $TAG."
+          gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes --draft
+          echo "Created clean draft release $TAG."
 
   build:
     name: Build (${{ matrix.os }})
@@ -150,3 +150,16 @@ jobs:
           # WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: npm run release
         shell: bash
+
+  publish:
+    name: Publish GitHub Release
+    needs: [release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release edit "${{ needs.release.outputs.tag }}" --repo "${{ github.repository }}" --draft=false
+          echo "Published release ${{ needs.release.outputs.tag }}."

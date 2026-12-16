@@ -526,6 +526,46 @@
           <button class="btn btn-secondary btn-sm" id="save-profile-btn">Save Profile</button>
         </div>
 
+        <!-- Connected Persons / Related Parties (Schedule 8) -->
+        <div class="card form-section" id="connected-persons-card">
+          <div class="card-title">Connected Persons / Related Parties <span style="font-size:11px;font-weight:400;color:var(--text-muted);">(Schedule 8)</span></div>
+          <p style="font-size:12px;color:var(--text-muted);margin:-8px 0 12px;">
+            Register directors, shareholders, family members, or related companies. Matching transactions are automatically aggregated for Form S04 Schedule 8 (H01 &amp; Part II).
+          </p>
+          <div class="grid-2" style="gap:8px 12px;margin-bottom:10px;">
+            <div class="form-group" style="margin:0;">
+              <label style="font-size:12px;">Entity / Person Name <span style="color:var(--warn);">*</span></label>
+              <input type="text" id="cp-name" placeholder="e.g. Acme Productions Ltd." />
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label style="font-size:12px;">Payee Keywords <span style="font-weight:400;color:var(--text-muted);">(comma-separated)</span></label>
+              <input type="text" id="cp-keywords" placeholder="e.g. ACME, Acme Prod" />
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label style="font-size:12px;">Relationship</label>
+              <input type="text" id="cp-relationship" placeholder="e.g. Director / Shareholder" />
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label style="font-size:12px;">Description of Transactions</label>
+              <input type="text" id="cp-description" placeholder="e.g. Production / Consulting Services" />
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label style="font-size:12px;">Country</label>
+              <input type="text" id="cp-country" value="Jamaica" placeholder="Jamaica" />
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label style="font-size:12px;">Location</label>
+              <input type="text" id="cp-location" value="Jamaica" placeholder="Jamaica" />
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-bottom:12px;">
+            <button class="btn btn-primary btn-sm" id="cp-add-btn" type="button">+ Add Connected Person</button>
+          </div>
+          <div id="cp-list">
+            <div style="font-size:12px;color:var(--text-muted);text-align:center;padding:10px 0;">No connected persons registered.</div>
+          </div>
+        </div>
+
         <!-- TAJ e-Services shortcut -->
         <div class="card form-section" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
           <div style="flex:1;">
@@ -835,8 +875,11 @@
      MODAL: P24 Entry (Add / Edit)
 ════════════════════════════════════════════════════════════════════════ -->
 <div class="modal-backdrop" id="p24-modal">
-  <div class="modal" style="width:520px;max-width:95vw;">
-    <div class="modal-title" id="p24-modal-title">🧾 Add P24 Entry</div>
+  <div class="modal" style="width:560px;max-width:95vw;max-height:90vh;overflow-y:auto;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px;flex-wrap:wrap;">
+      <div class="modal-title" id="p24-modal-title" style="margin-bottom:0;">🧾 Add P24 Entry</div>
+      <button class="btn btn-secondary btn-sm" id="p24-import-pdf-btn" type="button" title="Import figures from a Bizpay / MC Systems P24 PDF certificate">📄 Import P24 PDF</button>
+    </div>
     <input type="hidden" id="p24-entry-id" />
     <div class="grid-2" style="gap:10px 16px;">
       <div class="form-group" style="margin:0;">
@@ -846,6 +889,7 @@
       <div class="form-group" style="margin:0;">
         <label>Month <span style="color:var(--warn);">*</span></label>
         <select id="p24-month">
+          <option value="0" selected>Full Year (Annual P24)</option>
           <option value="1">January</option><option value="2">February</option>
           <option value="3">March</option><option value="4">April</option>
           <option value="5">May</option><option value="6">June</option>
@@ -894,6 +938,77 @@
         <input type="number" id="p24-pension" placeholder="0.00" min="0" step="0.01" />
       </div>
     </div>
+
+    <details class="tax-optional-details" id="p24-breakdown-details" style="margin:12px 0 8px;">
+      <summary>TAJ P24 Breakdown (Optional — Allowances, Benefits, Prev. Employment)</summary>
+      <div class="tax-optional-body">
+        <div class="form-group" style="margin-bottom:10px;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;color:var(--text);">
+            <input type="checkbox" id="p24-is-current" checked style="width:auto;" />
+            Current Employment?
+          </label>
+        </div>
+
+        <div class="tax-optional-group-title">1 — Previous Employment (JMD)</div>
+        <div class="grid-2" style="gap:8px 12px;margin-bottom:10px;">
+          <div class="form-group" style="margin:0;">
+            <label style="font-size:12px;">1a Previous Employment Pay</label>
+            <input type="number" id="p24-prev-pay" placeholder="0.00" min="0" step="0.01" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label style="font-size:12px;">1b Previous Emp Tax</label>
+            <input type="number" id="p24-prev-tax" placeholder="0.00" min="0" step="0.01" />
+          </div>
+        </div>
+
+        <div class="tax-optional-group-title">3a–3e — Allowances (JMD)</div>
+        <div class="grid-2" style="gap:8px 12px;margin-bottom:10px;">
+          <div class="form-group" style="margin:0;">
+            <label style="font-size:12px;">3a House</label>
+            <input type="number" id="p24-allow-house" placeholder="0.00" min="0" step="0.01" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label style="font-size:12px;">3b Entertainment</label>
+            <input type="number" id="p24-allow-ent" placeholder="0.00" min="0" step="0.01" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label style="font-size:12px;">3c Utilities</label>
+            <input type="number" id="p24-allow-util" placeholder="0.00" min="0" step="0.01" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label style="font-size:12px;">3d Travelling</label>
+            <input type="number" id="p24-allow-travel" placeholder="0.00" min="0" step="0.01" />
+          </div>
+          <div class="form-group" style="margin:0;grid-column:1/-1;">
+            <label style="font-size:12px;">3e Other Allowances</label>
+            <input type="number" id="p24-allow-other" placeholder="0.00" min="0" step="0.01" />
+          </div>
+        </div>
+
+        <div class="tax-optional-group-title">4a–4c — Benefits in Kind (JMD)</div>
+        <div class="grid-2" style="gap:8px 12px;margin-bottom:10px;">
+          <div class="form-group" style="margin:0;">
+            <label style="font-size:12px;">4a House</label>
+            <input type="number" id="p24-ben-house" placeholder="0.00" min="0" step="0.01" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label style="font-size:12px;">4b Motor Car</label>
+            <input type="number" id="p24-ben-car" placeholder="0.00" min="0" step="0.01" />
+          </div>
+          <div class="form-group" style="margin:0;grid-column:1/-1;">
+            <label style="font-size:12px;">4c Other Benefits</label>
+            <input type="number" id="p24-ben-other" placeholder="0.00" min="0" step="0.01" />
+          </div>
+        </div>
+
+        <div class="tax-optional-group-title">6c — Agreed Expenses (JMD)</div>
+        <div class="form-group" style="margin:0 0 10px;">
+          <label style="font-size:12px;">6c Agreed Expenses</label>
+          <input type="number" id="p24-agreed-exp" placeholder="0.00" min="0" step="0.01" />
+        </div>
+      </div>
+    </details>
+
     <div class="form-group" style="margin-top:10px;">
       <label>Notes <span style="font-weight:400;color:var(--text-muted);">(optional)</span></label>
       <input type="text" id="p24-notes" placeholder="e.g. includes bonus" />

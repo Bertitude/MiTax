@@ -566,24 +566,138 @@ test('p24.summarizeP24Rows: aggregates pension, normalizes employer names, detec
   assert.equal(totals.payeDeducted, 115_000);
 });
 
-test('p24.migrateSchema: idempotently adds pension_deducted column only when missing', () => {
+test('p24.migrateSchema: idempotently adds all 13 additive columns only when missing', () => {
   const cols = [{ name: 'id' }, { name: 'gross_emoluments' }];
   const executed = [];
   const mockDb = {
     prepare: () => ({ all: () => cols }),
     exec: (sql) => {
       executed.push(sql);
-      if (/ADD COLUMN pension_deducted/i.test(sql)) cols.push({ name: 'pension_deducted' });
+      const m = sql.match(/ADD COLUMN (\w+)/i);
+      if (m) cols.push({ name: m[1] });
     },
   };
 
   migrateSchema(mockDb);
-  assert.equal(executed.length, 1);
+  assert.equal(executed.length, 13);
+  const expectedCols = [
+    'pension_deducted',
+    'is_current_employment',
+    'prev_emp_pay',
+    'prev_emp_tax',
+    'allowances_house',
+    'allowances_entertainment',
+    'allowances_utilities',
+    'allowances_travelling',
+    'allowances_other',
+    'benefits_house',
+    'benefits_motor_car',
+    'benefits_other',
+    'agreed_expenses',
+  ];
+  for (const col of expectedCols) {
+    assert.ok(
+      executed.some(sql => new RegExp(`ALTER TABLE p24_entries ADD COLUMN ${col}\\b`, 'i').test(sql)),
+      `expected ALTER TABLE for ${col}`,
+    );
+  }
   assert.match(executed[0], /ALTER TABLE p24_entries ADD COLUMN pension_deducted REAL DEFAULT 0/i);
+  assert.match(executed[1], /ALTER TABLE p24_entries ADD COLUMN is_current_employment INTEGER DEFAULT 1/i);
 
   // Second run is a no-op
   migrateSchema(mockDb);
-  assert.equal(executed.length, 1);
+  assert.equal(executed.length, 13);
+});
+
+test('p24.summarizeP24Rows: month = 0 (Annual P24) excluded from overlappingMonths and populates normalized records', () => {
+  const totals = summarizeP24Rows([
+    {
+      id: 10,
+      year: 2025,
+      month: 0,
+      employer_name: 'FuzionWorks Ltd',
+      employer_trn: '112949045',
+      is_current_employment: 1,
+      prev_emp_pay: 400_000,
+      prev_emp_tax: 30_000,
+      gross_emoluments: 2_400_000,
+      allowances_house: 120_000,
+      allowances_entertainment: 25_000,
+      allowances_utilities: 18_000,
+      allowances_travelling: 60_000,
+      allowances_other: 12_000,
+      benefits_house: 50_000,
+      benefits_motor_car: 80_000,
+      benefits_other: 15_000,
+      pension_deducted: 100_000,
+      agreed_expenses: 40_000,
+      nis_deducted: 72_000,
+      nht_deducted: 48_000,
+      ed_tax_deducted: 50_130,
+      paye_deducted: 206_976,
+      net_pay: 1_922_894,
+    },
+    {
+      id: 11,
+      year: 2025,
+      month: 0,
+      employer_name: 'Beta Holdings',
+      employer_trn: '998877665',
+      is_current_employment: 0,
+      gross_emoluments: 600_000,
+      nis_deducted: 18_000,
+      nht_deducted: 12_000,
+      ed_tax_deducted: 13_095,
+      paye_deducted: 50_000,
+      net_pay: 506_905,
+    },
+  ]);
+
+  assert.equal(totals.entryCount, 2);
+  assert.equal(totals.employerCount, 2);
+  assert.deepEqual(totals.overlappingMonths, []);
+  assert.equal(totals.grossEmoluments, 3_000_000);
+  assert.equal(totals.prevEmpPay, 400_000);
+  assert.equal(totals.prevEmpTax, 30_000);
+  assert.equal(totals.allowancesHouse, 120_000);
+  assert.equal(totals.allowancesEntertainment, 25_000);
+  assert.equal(totals.allowancesUtilities, 18_000);
+  assert.equal(totals.allowancesTravelling, 60_000);
+  assert.equal(totals.allowancesOther, 12_000);
+  assert.equal(totals.benefitsHouse, 50_000);
+  assert.equal(totals.benefitsMotorCar, 80_000);
+  assert.equal(totals.benefitsOther, 15_000);
+  assert.equal(totals.agreedExpenses, 40_000);
+
+  assert.equal(totals.records.length, 2);
+  assert.deepEqual(totals.records[0], {
+    id: 10,
+    year: 2025,
+    month: 0,
+    employerName: 'FuzionWorks Ltd',
+    employerTrn: '112949045',
+    isCurrentEmployment: true,
+    prevEmpPay: 400_000,
+    prevEmpTax: 30_000,
+    grossEmoluments: 2_400_000,
+    allowancesHouse: 120_000,
+    allowancesEntertainment: 25_000,
+    allowancesUtilities: 18_000,
+    allowancesTravelling: 60_000,
+    allowancesOther: 12_000,
+    benefitsHouse: 50_000,
+    benefitsMotorCar: 80_000,
+    benefitsOther: 15_000,
+    pensionDeducted: 100_000,
+    agreedExpenses: 40_000,
+    nisDeducted: 72_000,
+    nhtDeducted: 48_000,
+    edTaxDeducted: 50_130,
+    payeDeducted: 206_976,
+    netPay: 1_922_894,
+  });
+  assert.equal(totals.records[1].month, 0);
+  assert.equal(totals.records[1].isCurrentEmployment, false);
 });
 
 // ─── Live TAJ Form S04 (2021–2027) Portal Alignment Tests ───────────────────
@@ -883,4 +997,97 @@ test('generateS04: Section I summary applies s04aPaid and manualData.estimatedTa
     Math.round((override.sectionI.totalPayable - 450_000) * 100) / 100,
     override.sectionI.totalBalanceDue,
   );
+});
+
+test('generateS04: connectedPersons tallies exact income & net expenditure, sets hasTransactions, omits zero-activity persons', async () => {
+  const categories = [
+    { id: 1, name: 'Client Income', is_income: true,  exclude_from_totals: false },
+    { id: 2, name: 'Subcontractor', is_income: false, exclude_from_totals: false },
+  ];
+
+  const transactions = [
+    // Connected Person A: income + expenditure + partial expense refund
+    { date: '2025-02-10', payee: 'FuzionWorks US LLC', notes: 'Retainer',      amount: '500000.00',  to_base: 500000,  category_id: 1, category_name: 'Client Income' },
+    { date: '2025-03-15', payee: 'FuzionWorks Hosting', notes: 'Cloud bill',   amount: '-120000.00', to_base: -120000, category_id: 2, category_name: 'Subcontractor' },
+    { date: '2025-03-20', payee: 'FuzionWorks Hosting', notes: 'Credit note',  amount: '20000.00',   to_base: 20000,   category_id: 2, category_name: 'Subcontractor' },
+    // Connected Person B: expenditure only (matched via notes)
+    { date: '2025-05-01', payee: 'Wire Transfer',       notes: 'Jane Sibling', amount: '-75500.50',  to_base: -75500.5, category_id: 2, category_name: 'Subcontractor' },
+    // Unrelated transaction
+    { date: '2025-06-01', payee: 'Unrelated Client',    notes: 'Web design',   amount: '300000.00',  to_base: 300000,  category_id: 1, category_name: 'Client Income' },
+  ];
+
+  const connectedPersons = [
+    {
+      name: 'FuzionWorks US LLC',
+      keywords: ['fuzionworks'],
+      relationship: 'Controlled Company',
+      country: 'United States',
+      location: 'Delaware',
+      description: 'Software consulting & hosting',
+    },
+    {
+      name: 'Jane Doe',
+      keywords: 'jane sibling',
+      relationship: 'Relative',
+      country: 'Jamaica',
+      location: 'Kingston',
+      description: 'Design assistance',
+    },
+    {
+      name: 'Dormant Affiliate Ltd',
+      keywords: ['dormant affiliate'],
+      relationship: 'Associate',
+      country: 'Jamaica',
+      location: 'Montego Bay',
+      description: 'No activity this year',
+    },
+  ];
+
+  const userCategoryMappings = {
+    1: { incomeType: 'business' },
+    2: { isDeductible: true },
+  };
+
+  const r = await generateS04({
+    year: 2025,
+    apiKey: null,
+    transactions,
+    categories,
+    userCategoryMappings,
+    connectedPersons,
+  });
+
+  assert.equal(r.connectedPersons.hasTransactions, true);
+  assert.equal(r.connectedPersons.entries.length, 2);
+  assert.deepEqual(r.connectedPersons.entries[0], {
+    name: 'FuzionWorks US LLC',
+    relationship: 'Controlled Company',
+    country: 'United States',
+    location: 'Delaware',
+    description: 'Software consulting & hosting',
+    income: 500_000,
+    expenditure: 100_000,
+  });
+  assert.deepEqual(r.connectedPersons.entries[1], {
+    name: 'Jane Doe',
+    relationship: 'Relative',
+    country: 'Jamaica',
+    location: 'Kingston',
+    description: 'Design assistance',
+    income: 0,
+    expenditure: 75_500.5,
+  });
+
+  // Zero-activity connectedPersons -> hasTransactions: false, entries: []
+  const noActivity = await generateS04({
+    year: 2025,
+    apiKey: null,
+    transactions,
+    categories,
+    connectedPersons: [
+      { name: 'Dormant Affiliate Ltd', keywords: ['dormant affiliate'], relationship: 'Associate', country: 'Jamaica', location: 'Kingston', description: '' },
+    ],
+  });
+  assert.equal(noActivity.connectedPersons.hasTransactions, false);
+  assert.deepEqual(noActivity.connectedPersons.entries, []);
 });

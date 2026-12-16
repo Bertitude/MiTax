@@ -959,7 +959,7 @@ handle('classify-import', async (event, { transactions }) => {
 });
 
 // ─── IPC: S04 Tax ────────────────────────────────────────────────────────────
-handle('generate-s04', async (event, { year, manualData, userCategoryMappings }) => {
+handle('generate-s04', async (event, { year, manualData, userCategoryMappings, connectedPersons }) => {
   try {
     const { generateS04 }          = require('./src/tax/s04');
     const { getP24TotalsForYear }  = require('./src/p24');
@@ -971,6 +971,7 @@ handle('generate-s04', async (event, { year, manualData, userCategoryMappings })
       userCategoryMappings: userCategoryMappings || {},
       p24Totals,
       s04aPaid,
+      connectedPersons: Array.isArray(connectedPersons) ? connectedPersons : [],
     });
     return { success: true, data: report };
   } catch (err) {
@@ -1144,6 +1145,29 @@ handle('p24:delete', async (event, id) => {
     const { deleteEntry } = require('./src/p24');
     deleteEntry(id);
     return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+handle('p24:parse-pdf', async (event, filePath) => {
+  try {
+    let targetPath = filePath;
+    if (!targetPath) {
+      const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+        properties: ['openFile'],
+        filters: [{ name: 'PDF Files', extensions: ['pdf'] }],
+      });
+      if (canceled || !filePaths || !filePaths.length) {
+        return { success: false, cancelled: true };
+      }
+      targetPath = authorizeFile(filePaths[0]);
+    } else if (!isFileAuthorized(targetPath)) {
+      return { success: false, error: 'File not authorized. Select it via the file picker or drag-and-drop.' };
+    }
+    const { parseP24Pdf } = require('./src/parsers/p24-pdf');
+    const data = await parseP24Pdf(targetPath);
+    return { success: true, data };
   } catch (err) {
     return { success: false, error: err.message };
   }

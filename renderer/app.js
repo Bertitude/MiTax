@@ -2114,6 +2114,9 @@ function setupSettings() {
   // ── Taxpayer profile ────────────────────────────────────────────────────
   document.getElementById('save-profile-btn').addEventListener('click', saveProfile);
 
+  // ── Connected Persons / Related Parties (Schedule 8) ────────────────────
+  setupConnectedPersons();
+
   // ── TAJ Portal shortcut ─────────────────────────────────────────────────
   const tajBtn = document.getElementById('open-taj-btn');
   if (tajBtn) {
@@ -2470,6 +2473,113 @@ function restoreProfile() {
   if (cb) cb.checked = !!p.withinFirst6Years;
 }
 
+// ─── Connected Persons / Related Parties (Schedule 8) ─────────────────────────
+
+const CONNECTED_PERSONS_KEY = 'mitax_connected_persons';
+
+function getConnectedPersons() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CONNECTED_PERSONS_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveConnectedPersons(list) {
+  localStorage.setItem(CONNECTED_PERSONS_KEY, JSON.stringify(Array.isArray(list) ? list : []));
+}
+
+function renderConnectedPersons() {
+  const wrap = document.getElementById('cp-list');
+  if (!wrap) return;
+  const list = getConnectedPersons();
+  if (!list.length) {
+    wrap.innerHTML = '<div style="font-size:12px;color:var(--text-muted);text-align:center;padding:10px 0;">No connected persons registered.</div>';
+    return;
+  }
+  wrap.innerHTML = list.map((cp, idx) => {
+    const kwText = Array.isArray(cp.keywords) ? cp.keywords.join(', ') : (cp.keywords || cp.name || '');
+    const metaParts = [
+      cp.relationship || '',
+      [cp.location, cp.country].filter(Boolean).join(', '),
+      cp.description || '',
+    ].filter(Boolean);
+    return `
+      <div class="cp-row">
+        <div class="cp-info">
+          <div class="cp-name">${escHtml(cp.name || '')}</div>
+          <div class="cp-meta">Keywords: <strong>${escHtml(kwText)}</strong>${metaParts.length ? ` · ${escHtml(metaParts.join(' · '))}` : ''}</div>
+        </div>
+        <button class="btn btn-danger btn-xs" type="button" data-cp-remove="${idx}">Remove</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function setupConnectedPersons() {
+  const addBtn = document.getElementById('cp-add-btn');
+  const listEl = document.getElementById('cp-list');
+
+  if (addBtn) {
+    addBtn.addEventListener('click', () => {
+      const nameEl = document.getElementById('cp-name');
+      const kwEl   = document.getElementById('cp-keywords');
+      const relEl  = document.getElementById('cp-relationship');
+      const ctryEl = document.getElementById('cp-country');
+      const locEl  = document.getElementById('cp-location');
+      const descEl = document.getElementById('cp-description');
+
+      const name = (nameEl?.value || '').trim();
+      if (!name) { toast('Enter a Connected Person / Entity name', 'error'); return; }
+
+      const rawKw = (kwEl?.value || '').trim();
+      const keywords = rawKw
+        ? rawKw.split(',').map(s => s.trim()).filter(Boolean)
+        : [name];
+
+      const entry = {
+        name,
+        keywords,
+        relationship: (relEl?.value || '').trim() || 'Connected Person',
+        country:      (ctryEl?.value || '').trim() || 'Jamaica',
+        location:     (locEl?.value || '').trim() || 'Jamaica',
+        description:  (descEl?.value || '').trim() || 'Services / Transactions',
+      };
+
+      const list = getConnectedPersons();
+      list.push(entry);
+      saveConnectedPersons(list);
+      renderConnectedPersons();
+
+      if (nameEl) nameEl.value = '';
+      if (kwEl)   kwEl.value   = '';
+      if (relEl)  relEl.value  = '';
+      if (descEl) descEl.value = '';
+      if (ctryEl) ctryEl.value = 'Jamaica';
+      if (locEl)  locEl.value  = 'Jamaica';
+      toast(`Added connected person: ${name}`, 'success');
+    });
+  }
+
+  if (listEl) {
+    listEl.addEventListener('click', e => {
+      const btn = e.target.closest('[data-cp-remove]');
+      if (!btn) return;
+      const idx = parseInt(btn.dataset.cpRemove, 10);
+      const list = getConnectedPersons();
+      if (Number.isInteger(idx) && idx >= 0 && idx < list.length) {
+        const removed = list.splice(idx, 1)[0];
+        saveConnectedPersons(list);
+        renderConnectedPersons();
+        toast(`Removed ${removed?.name || 'connected person'}`, 'info');
+      }
+    });
+  }
+
+  renderConnectedPersons();
+}
+
 function getPrefs() {
   return {
     defaultCurrency: document.getElementById('default-currency')?.value || 'JMD',
@@ -2558,9 +2668,71 @@ function setupP24() {
   // Modal save
   document.getElementById('p24-modal-save').addEventListener('click', saveP24Entry);
 
+  // Import P24 PDF button
+  const importPdfBtn = document.getElementById('p24-import-pdf-btn');
+  if (importPdfBtn) importPdfBtn.addEventListener('click', importP24Pdf);
+
   // Load entries for the current year once the view initialises
   const initialYear = parseInt(taxYearSel.value) || new Date().getFullYear() - 1;
   loadP24Entries(initialYear);
+}
+
+async function importP24Pdf() {
+  const btn = document.getElementById('p24-import-pdf-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Importing…'; }
+  try {
+    const res = await window.electronAPI.parseP24Pdf();
+    if (!res || res.cancelled) return;
+    if (!res.success) {
+      toast(`P24 PDF import failed: ${res.error || 'Unknown error'}`, 'error');
+      return;
+    }
+    const d = res.data || {};
+    const setNum = (id, val) => {
+      const el = document.getElementById(id);
+      if (el && val != null && Number(val) !== 0) el.value = Number(val).toFixed(2);
+    };
+
+    if (d.taxYear) document.getElementById('p24-year').value = d.taxYear;
+    document.getElementById('p24-month').value = '0';
+    setNum('p24-gross',    d.grossEmoluments);
+    setNum('p24-paye',     d.payeDeducted);
+    setNum('p24-pension',  d.pensionDeducted);
+    setNum('p24-nht',      d.nhtDeducted);
+    setNum('p24-edtax',    d.edTaxDeducted);
+    setNum('p24-nis',      d.nisDeducted);
+    setNum('p24-prev-pay', d.prevEmpPay);
+    setNum('p24-prev-tax', d.prevEmpTax);
+
+    if (Number(d.prevEmpPay || 0) > 0 || Number(d.prevEmpTax || 0) > 0) {
+      const details = document.getElementById('p24-breakdown-details');
+      if (details) details.open = true;
+    }
+
+    // If Taxpayer Profile NIS # is blank and PDF has nisNumber, fill & persist it
+    let nisNote = '';
+    if (d.nisNumber) {
+      const profile = getProfile();
+      if (!profile.nisNumber) {
+        profile.nisNumber = String(d.nisNumber).trim();
+        localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+        const nisEl = document.getElementById('profile-nis');
+        if (nisEl && !nisEl.value.trim()) nisEl.value = profile.nisNumber;
+        nisNote = ` · NIS # ${profile.nisNumber} saved to Profile`;
+      }
+    }
+
+    const f = v => `$${Number(v || 0).toLocaleString('en-JM', { minimumFractionDigits: 2 })}`;
+    toast(
+      `Imported P24 (${d.taxYear || 'Annual'}): Gross ${f(d.grossEmoluments)}, PAYE ${f(d.payeDeducted)}, NIS ${f(d.nisDeducted)}, NHT ${f(d.nhtDeducted)}, Ed Tax ${f(d.edTaxDeducted)}${d.pensionDeducted ? `, Pension ${f(d.pensionDeducted)}` : ''}${nisNote}`,
+      'success',
+      7000
+    );
+  } catch (err) {
+    toast(`P24 PDF import error: ${err.message}`, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '📄 Import P24 PDF'; }
+  }
 }
 
 async function loadP24Entries(year) {
@@ -2588,10 +2760,11 @@ async function loadP24Entries(year) {
   empty.style.display = 'none';
   table.style.display = '';
 
-  // Detect months with > 1 distinct normalized employer name
+  // Detect months (1..12) with > 1 distinct normalized employer name; ignore month === 0 (Full Year)
   const employersByMonth = new Map();
   for (const e of entries) {
-    const m = Number(e.month || 1);
+    const m = Number(e.month ?? 0);
+    if (m === 0) continue;
     const norm = String(e.employer_name || '').trim().toLowerCase();
     if (!employersByMonth.has(m)) employersByMonth.set(m, new Set());
     if (norm) employersByMonth.get(m).add(norm);
@@ -2617,9 +2790,9 @@ async function loadP24Entries(year) {
 
   // Body rows
   tbody.innerHTML = entries.map(e => {
-    const mIdx = Number(e.month || 1);
-    const monthLabel = MONTH_NAMES[mIdx - 1] || String(mIdx);
-    const overlapBadge = overlappingMonthSet.has(mIdx)
+    const mIdx = Number(e.month ?? 0);
+    const monthLabel = mIdx === 0 ? 'Full Year' : (MONTH_NAMES[mIdx - 1] || String(mIdx));
+    const overlapBadge = (mIdx > 0 && overlappingMonthSet.has(mIdx))
       ? ' <span class="badge badge-yellow" style="font-size:10px;vertical-align:middle;" title="Multiple distinct employers recorded in this month">⚠ Overlapping</span>'
       : '';
     return `
@@ -2669,11 +2842,12 @@ function openP24Modal(id) {
   const modal    = document.getElementById('p24-modal');
   const title    = document.getElementById('p24-modal-title');
   const taxYear  = parseInt(document.getElementById('tax-year-select').value) || new Date().getFullYear() - 1;
+  const details  = document.getElementById('p24-breakdown-details');
 
   // Clear form
   document.getElementById('p24-entry-id').value      = '';
   document.getElementById('p24-year').value          = taxYear;
-  document.getElementById('p24-month').value         = '1';
+  document.getElementById('p24-month').value         = '0';
   document.getElementById('p24-employer-name').value = '';
   document.getElementById('p24-employer-trn').value  = '';
   document.getElementById('p24-gross').value         = '';
@@ -2685,6 +2859,21 @@ function openP24Modal(id) {
   document.getElementById('p24-net').value           = '';
   document.getElementById('p24-notes').value         = '';
 
+  // Clear breakdown fields
+  const isCurEl = document.getElementById('p24-is-current');
+  if (isCurEl) isCurEl.checked = true;
+  const breakdownIds = [
+    'p24-prev-pay', 'p24-prev-tax',
+    'p24-allow-house', 'p24-allow-ent', 'p24-allow-util', 'p24-allow-travel', 'p24-allow-other',
+    'p24-ben-house', 'p24-ben-car', 'p24-ben-other',
+    'p24-agreed-exp',
+  ];
+  for (const bid of breakdownIds) {
+    const el = document.getElementById(bid);
+    if (el) el.value = '';
+  }
+  if (details) details.open = false;
+
   if (id) {
     // Populate with existing entry
     const entry = (state.p24Entries || []).find(e => e.id === id);
@@ -2692,7 +2881,7 @@ function openP24Modal(id) {
       title.textContent = '🧾 Edit P24 Entry';
       document.getElementById('p24-entry-id').value      = entry.id;
       document.getElementById('p24-year').value          = entry.year;
-      document.getElementById('p24-month').value         = entry.month;
+      document.getElementById('p24-month').value         = String(entry.month ?? 0);
       document.getElementById('p24-employer-name').value = entry.employer_name;
       document.getElementById('p24-employer-trn').value  = entry.employer_trn || '';
       document.getElementById('p24-gross').value         = entry.gross_emoluments || '';
@@ -2703,6 +2892,31 @@ function openP24Modal(id) {
       document.getElementById('p24-paye').value          = entry.paye_deducted    || '';
       document.getElementById('p24-net').value           = entry.net_pay          || '';
       document.getElementById('p24-notes').value         = entry.notes            || '';
+
+      const isCur = entry.is_current_employment === undefined
+        ? (entry.isCurrentEmployment !== false)
+        : Boolean(entry.is_current_employment);
+      if (isCurEl) isCurEl.checked = isCur;
+
+      const setField = (elId, val) => {
+        const el = document.getElementById(elId);
+        if (el) el.value = val || '';
+        return Number(val || 0) > 0;
+      };
+      const anyBreakdown = [
+        setField('p24-prev-pay',     entry.prev_emp_pay),
+        setField('p24-prev-tax',     entry.prev_emp_tax),
+        setField('p24-allow-house',  entry.allowances_house),
+        setField('p24-allow-ent',    entry.allowances_entertainment),
+        setField('p24-allow-util',   entry.allowances_utilities),
+        setField('p24-allow-travel', entry.allowances_travelling),
+        setField('p24-allow-other',  entry.allowances_other),
+        setField('p24-ben-house',    entry.benefits_house),
+        setField('p24-ben-car',      entry.benefits_motor_car),
+        setField('p24-ben-other',    entry.benefits_other),
+        setField('p24-agreed-exp',   entry.agreed_expenses),
+      ].some(Boolean) || !isCur;
+      if (details) details.open = anyBreakdown;
     }
   } else {
     title.textContent = '🧾 Add P24 Entry';
@@ -2717,28 +2931,42 @@ function closeP24Modal() {
 
 async function saveP24Entry() {
   const employerName = document.getElementById('p24-employer-name').value.trim();
-  const year         = parseInt(document.getElementById('p24-year').value);
-  const month        = parseInt(document.getElementById('p24-month').value);
+  const year         = parseInt(document.getElementById('p24-year').value, 10);
+  const rawMonth     = parseInt(document.getElementById('p24-month').value, 10);
+  const month        = Number.isNaN(rawMonth) ? 0 : rawMonth;
 
   if (!employerName) { toast('Employer name is required', 'error'); return; }
   if (!year || year < 2000 || year > 2099) { toast('Enter a valid tax year', 'error'); return; }
 
   const id = document.getElementById('p24-entry-id').value;
+  const num = elId => parseFloat(document.getElementById(elId)?.value) || 0;
 
   const payload = {
-    id:               id ? parseInt(id) : undefined,
+    id:                      id ? parseInt(id, 10) : undefined,
     year,
     month,
     employerName,
-    employerTrn:      document.getElementById('p24-employer-trn').value.trim() || null,
-    grossEmoluments:  parseFloat(document.getElementById('p24-gross').value)   || 0,
-    pensionDeducted:  parseFloat(document.getElementById('p24-pension').value) || 0,
-    nisDeducted:      parseFloat(document.getElementById('p24-nis').value)     || 0,
-    nhtDeducted:      parseFloat(document.getElementById('p24-nht').value)     || 0,
-    edTaxDeducted:    parseFloat(document.getElementById('p24-edtax').value)   || 0,
-    payeDeducted:     parseFloat(document.getElementById('p24-paye').value)    || 0,
-    netPay:           parseFloat(document.getElementById('p24-net').value)     || 0,
-    notes:            document.getElementById('p24-notes').value.trim() || null,
+    employerTrn:             document.getElementById('p24-employer-trn').value.trim() || null,
+    isCurrentEmployment:     document.getElementById('p24-is-current')?.checked ?? true,
+    prevEmpPay:              num('p24-prev-pay'),
+    prevEmpTax:              num('p24-prev-tax'),
+    grossEmoluments:         num('p24-gross'),
+    allowancesHouse:         num('p24-allow-house'),
+    allowancesEntertainment: num('p24-allow-ent'),
+    allowancesUtilities:     num('p24-allow-util'),
+    allowancesTravelling:    num('p24-allow-travel'),
+    allowancesOther:         num('p24-allow-other'),
+    benefitsHouse:           num('p24-ben-house'),
+    benefitsMotorCar:        num('p24-ben-car'),
+    benefitsOther:           num('p24-ben-other'),
+    agreedExpenses:          num('p24-agreed-exp'),
+    pensionDeducted:         num('p24-pension'),
+    nisDeducted:             num('p24-nis'),
+    nhtDeducted:             num('p24-nht'),
+    edTaxDeducted:           num('p24-edtax'),
+    payeDeducted:            num('p24-paye'),
+    netPay:                  num('p24-net'),
+    notes:                   document.getElementById('p24-notes').value.trim() || null,
   };
 
   const result = await window.electronAPI.p24.save(payload);
@@ -2790,7 +3018,12 @@ async function generateTax() {
     withinFirst6Years,
   };
 
-  const result = await window.electronAPI.generateS04({ year, manualData, userCategoryMappings: getCleanCategoryMappings() });
+  const result = await window.electronAPI.generateS04({
+    year,
+    manualData,
+    userCategoryMappings: getCleanCategoryMappings(),
+    connectedPersons:     getConnectedPersons(),
+  });
   btn.disabled  = false;
   btn.innerHTML = '📊 Generate S04 Report';
   if (!result.success) { toast(`Tax generation failed: ${result.error}`, 'error'); return; }
@@ -2927,6 +3160,8 @@ function renderTaxReport(report) {
           <span class="badge badge-blue">ESTIMATE ONLY</span>
           <button class="btn btn-secondary btn-sm" id="show-field-map-btn">📋 TAJ Field Guide</button>
           <button class="btn btn-secondary btn-sm" id="export-pdf-btn">📄 Export PDF</button>
+          <button class="btn btn-secondary btn-sm" id="export-pnl-pdf-btn">📊 Export P&amp;L PDF</button>
+          <button class="btn btn-secondary btn-sm" id="export-sched1-csv-btn">📑 Schedule 1 CSV</button>
         </div>
       </div>
       <div class="grid-3" style="margin-bottom:24px;">
@@ -3111,8 +3346,10 @@ function renderTaxReport(report) {
     if (!open) fieldMapCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
 
-  // Export PDF button
+  // Export PDF, P&L PDF, and Schedule 1 CSV buttons
   document.getElementById('export-pdf-btn').addEventListener('click', () => exportS04PDF(report));
+  document.getElementById('export-pnl-pdf-btn').addEventListener('click', () => exportPnLPDF(report));
+  document.getElementById('export-sched1-csv-btn').addEventListener('click', () => exportSchedule1CSV(report));
 }
 
 function buildBarChart(months) {
@@ -4747,8 +4984,15 @@ function extractS04GuideData(report, profile = {}) {
   const secITotalEstimatedPaid = Number(secI?.totalEstimatedPaid ?? Math.round((secIIncomeTax.estimatedPaid + secIEdTax.estimatedPaid + secINis.estimatedPaid + secINht.estimatedPaid) * 100) / 100);
   const secITotalBalanceDue    = Number(secI?.totalBalanceDue    ?? Math.max(0, Math.round((secITotalPayable - secITotalEstimatedPaid) * 100) / 100));
 
+  // Step 2 (cont.) P24 records & Step 5 Schedule 8 Connected Persons
+  const p24Records = Array.isArray(p24?.records) ? p24.records : [];
+  const cpObj      = r.connectedPersons || null;
+  const connectedPersonsEntries     = Array.isArray(cpObj?.entries) ? cpObj.entries : [];
+  const hasRelatedPartyTransactions = Boolean(cpObj?.hasTransactions && connectedPersonsEntries.length > 0);
+
   return {
-    year, params, inc, ded, contrib, tax, sum, p24, prof,
+    year, params, inc, ded, contrib, tax, sum, p24, p24Records, prof,
+    connectedPersonsEntries, hasRelatedPartyTransactions,
     sectionBTotalLine, sectionFNetLine, hasSolarCredit, lossGrossSalesLimit, fsThreshold,
     nisMaxIncome, nisMinContribution, edTaxMinWage, threshold, band1Max, rate1, rate2,
     businessGross, businessExpenses, businessNetProfit, rentalIncome, employmentIncome,
@@ -4903,11 +5147,103 @@ function buildFieldMappingCard(report) {
     numInputRow(bOtherLine,   'Other Income',                                                 d.otherIncome),
   ];
 
-  // Step 5 — Attachments note
+  // Step 2 (cont.) — P24 Modal Entries (exact TAJ P24 modal breakdown per employer record)
+  const p24ModalSubgroups = d.p24Records.map((rec, idx) => {
+    const m = Number(rec.month ?? 0);
+    const periodLabel = m === 0
+      ? `Full Year ${rec.year || d.year}`
+      : `${MONTH_NAMES[(m || 1) - 1] || m} ${rec.year || d.year}`;
+    const empLabel = `${rec.employerName || `Employer #${idx + 1}`}${rec.employerTrn ? ` (TRN: ${rec.employerTrn})` : ''} · ${periodLabel}`;
+    const isCur = rec.isCurrentEmployment !== false;
+    const rows = [
+      selectRow  ('CUR', 'Current Employment?',                   isCur ? 'Yes' : 'No', isCur ? 'Select Yes' : 'Select No'),
+      numInputRow('1a',  'Previous Employment — Gross Pay',       rec.prevEmpPay),
+      numInputRow('1b',  'Previous Employment — Tax Deducted',    rec.prevEmpTax, 'credit'),
+      numInputRow('2a',  'Basic Pay (Gross Emoluments)',          rec.grossEmoluments),
+      numInputRow('2b',  'Tax Deducted (PAYE)',                   rec.payeDeducted, 'credit'),
+    ];
+    if (Number(rec.allowancesHouse || 0) > 0)         rows.push(numInputRow('3a', 'Allowance — House',          rec.allowancesHouse));
+    if (Number(rec.allowancesEntertainment || 0) > 0) rows.push(numInputRow('3b', 'Allowance — Entertainment',  rec.allowancesEntertainment));
+    if (Number(rec.allowancesUtilities || 0) > 0)     rows.push(numInputRow('3c', 'Allowance — Utilities',      rec.allowancesUtilities));
+    if (Number(rec.allowancesTravelling || 0) > 0)    rows.push(numInputRow('3d', 'Allowance — Travelling',     rec.allowancesTravelling));
+    if (Number(rec.allowancesOther || 0) > 0)         rows.push(numInputRow('3e', 'Allowance — Other',          rec.allowancesOther));
+    if (Number(rec.benefitsHouse || 0) > 0)           rows.push(numInputRow('4a', 'Benefit in Kind — House',    rec.benefitsHouse));
+    if (Number(rec.benefitsMotorCar || 0) > 0)        rows.push(numInputRow('4b', 'Benefit in Kind — Motor Car', rec.benefitsMotorCar));
+    if (Number(rec.benefitsOther || 0) > 0)           rows.push(numInputRow('4c', 'Benefit in Kind — Other',    rec.benefitsOther));
+    rows.push(
+      numInputRow('6a', 'NIS Deducted',                         rec.nisDeducted, 'credit'),
+      numInputRow('6b', 'Superannuation / Approved Pension',    rec.pensionDeducted, 'credit'),
+      numInputRow('6c', 'Agreed Expenses',                      rec.agreedExpenses),
+    );
+    return {
+      subhead: `Step 2 (cont.) — P24 Modal Entries: ${empLabel}`,
+      rows,
+    };
+  });
+
+  // Step 5 — Attachments & Schedule 8 Connected Persons
   const attParts = [];
   if (hasP24) attParts.push('P24 Certificate(s) required');
   if (needsFS) attParts.push(`Financial Statements required (gross ≥ ${fsLimitLabel})`);
   else attParts.push(`Financial Statements not required (gross < ${fsLimitLabel})`);
+
+  const copyCellBtn = val => {
+    const s = String(val ?? '').trim();
+    return s ? `<button class="field-map-copy" data-value="${escAttr(s)}" title="Copy plain value to clipboard">Copy</button>` : '';
+  };
+  const numCopyCell = val => {
+    const n = Number(val || 0);
+    if (n <= 0) return `<span style="color:var(--text-muted);">${escHtml(fJMD(0))}</span> <span class="field-map-default" style="min-width:auto;padding:1px 5px;">Leave 0.00</span>`;
+    return `${escHtml(fJMD(n))}${copyCellBtn(fNum(n))}`;
+  };
+  const schedule8ExtraHtml = d.hasRelatedPartyTransactions ? `
+    <div class="field-map-subhead">Schedule 8 Part II — Table (a): Connected Persons</div>
+    <div class="table-wrap">
+      <table class="field-map-sched8-table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Relationship</th>
+            <th>Country</th>
+            <th>Location</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${d.connectedPersonsEntries.map(cp => `
+            <tr>
+              <td>${escHtml(cp.name || '')}${copyCellBtn(cp.name)}</td>
+              <td>${escHtml(cp.relationship || '')}${copyCellBtn(cp.relationship)}</td>
+              <td>${escHtml(cp.country || 'Jamaica')}${copyCellBtn(cp.country || 'Jamaica')}</td>
+              <td>${escHtml(cp.location || 'Jamaica')}${copyCellBtn(cp.location || 'Jamaica')}</td>
+              <td>${escHtml(cp.description || '')}${copyCellBtn(cp.description)}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="field-map-subhead">Schedule 8 Part II — Table (b): Transactions with Connected Persons</div>
+    <div class="table-wrap">
+      <table class="field-map-sched8-table">
+        <thead>
+          <tr>
+            <th class="num">Expenditure (JMD)</th>
+            <th class="num">Income (JMD)</th>
+            <th>Connected Person</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${d.connectedPersonsEntries.map(cp => `
+            <tr>
+              <td class="num">${numCopyCell(cp.expenditure)}</td>
+              <td class="num">${numCopyCell(cp.income)}</td>
+              <td>${escHtml(cp.name || '')}${copyCellBtn(cp.name)}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>
+  ` : '';
 
   const SECTIONS = [
     {
@@ -4919,6 +5255,7 @@ function buildFieldMappingCard(report) {
       subgroups: [
         { subhead: 'Schedule 1 Page 1 (open from Section B Line 01)', rows: sched1InputRows },
         { subhead: 'Section B — Direct Editable / Modal Inputs',      rows: sectionBInputRows },
+        ...p24ModalSubgroups,
       ],
     },
     {
@@ -4950,17 +5287,19 @@ function buildFieldMappingCard(report) {
       ],
     },
     {
-      title: 'Step 5 — Schedule A (NHT), Schedule B (NIS) & Attachments (Editable Inputs Only)',
+      title: 'Step 5 — Schedule A (NHT), Schedule B (NIS), Schedule 8 & Attachments (Editable Inputs Only)',
       rows: [
         selectRow  ('A-Q9',    'Schedule A — Self-employment income?',                                  'Yes', 'Select Yes'),
         numInputRow('A-C10',   'Schedule A, Sec C Line 10 — NHT Deducted by Employer (P24)',            p24Nht, 'credit'),
         selectRow  ('B-Q7/10', 'Schedule B — Employed during year / Self-employment income?',           d.p24 ? 'Employed: Yes · SE: Yes' : 'Employed: No · SE: Yes', d.p24 ? 'Yes / Yes' : 'No / Yes'),
         numInputRow('B-C09',   'Schedule B, Sec C Line 9 — NIS Deducted by Employer (P24)',             p24Nis, 'credit'),
+        selectRow  ('H01',     'Related Party Transactions (Schedule 8)',                               d.hasRelatedPartyTransactions ? 'Yes' : 'No', d.hasRelatedPartyTransactions ? 'Select Yes' : 'Select No'),
         {
           line: 'ATT', label: 'Attachments', value: attParts.join(' · '), cls: 'text-val', rowCls: '',
           editable: false, isZero: false, copyVal: '', pill: (hasP24 || needsFS) ? 'Attach' : 'None', pillCls: 'field-map-default',
         },
       ],
+      extraHtml: schedule8ExtraHtml,
     },
     {
       title: 'Step 6 — Final Review & Verification (Cross-Check Against TAJ Summary)',
@@ -5036,6 +5375,7 @@ function buildFieldMappingCard(report) {
       <div class="field-map-section">
         <div class="field-map-section-title">${escHtml(sec.title)}</div>
         ${bodyHtml}
+        ${sec.extraHtml || ''}
       </div>
     `;
   }).join('');
@@ -5459,9 +5799,9 @@ function buildPrintHTML(report, profile = {}) {
     ${row('G06', 'NET EDUCATION TAX PAYABLE ON S04  (Section G Line 6)',          fJMD(d.edNetPayable), true)}
   </table>
 
-  <!-- Step 5: Schedule A (NHT) & Schedule B (NIS) -->
+  <!-- Step 5: Schedule A (NHT), Schedule B (NIS) & Schedule 8 (Connected Persons) -->
   <table>
-    ${sectionHeader('STEP 5 — SCHEDULE A (NHT 3% SE) & SCHEDULE B (NIS 6% SE)')}
+    ${sectionHeader('STEP 5 — SCHEDULE A (NHT 3% SE), SCHEDULE B (NIS 6% SE) & SCHEDULE 8')}
     ${row('A-BASE', 'Schedule A — NHT Assessable SE Net Profit (excl. Investment & P24)', fJMD(d.nhtAssessable))}
     ${row('A-C10',  'Schedule A, Sec C Line 10 — NHT Deducted by Employer (P24)',         fJMD(p24Nht), false, true)}
     ${row('A-NHT',  'Schedule A, Sec C Line 11 — Net Self-Employed NHT Payable (3%)',     fJMD(d.seNht), true)}
@@ -5469,7 +5809,43 @@ function buildPrintHTML(report, profile = {}) {
     ${row('B-C09',  'Schedule B, Sec C Line 9 — NIS Deducted by Employer (P24)',          fJMD(p24Nis), false, true)}
     ${row('B-NIS',  'Schedule B, Sec C Line 10 — Net Self-Employed NIS Payable (6%)',     fJMD(d.seNis), true)}
     ${d.p24NisOver > 0 ? row('MLSS', 'P24 Employee NIS Overpayment (claim separately from MLSS/TAJ)', fJMD(d.p24NisOver), false, true) : ''}
+    ${row('H01',    'Schedule 8 — Related Party Transactions',                            d.hasRelatedPartyTransactions ? 'Yes' : 'No')}
   </table>
+
+  ${d.hasRelatedPartyTransactions ? `
+  <!-- Step 5 (cont.): Schedule 8 Part II — Table (a) & Table (b) -->
+  <table>
+    <tr class="section-header"><td colspan="5">SCHEDULE 8 PART II — TABLE (a): CONNECTED PERSONS</td></tr>
+    <tr>
+      <th class="sec-i-th">Name</th>
+      <th class="sec-i-th">Relationship</th>
+      <th class="sec-i-th">Country</th>
+      <th class="sec-i-th">Location</th>
+      <th class="sec-i-th">Description</th>
+    </tr>
+    ${d.connectedPersonsEntries.map(cp => `
+    <tr>
+      <td class="label-col"><strong>${escHtml(cp.name || '')}</strong></td>
+      <td class="label-col">${escHtml(cp.relationship || '')}</td>
+      <td class="label-col">${escHtml(cp.country || 'Jamaica')}</td>
+      <td class="label-col">${escHtml(cp.location || 'Jamaica')}</td>
+      <td class="label-col">${escHtml(cp.description || '')}</td>
+    </tr>`).join('')}
+  </table>
+  <table>
+    <tr class="section-header"><td colspan="3">SCHEDULE 8 PART II — TABLE (b): TRANSACTIONS WITH CONNECTED PERSONS</td></tr>
+    <tr>
+      <th class="sec-i-th num" style="width:150px;">Expenditure (JMD)</th>
+      <th class="sec-i-th num" style="width:150px;">Income (JMD)</th>
+      <th class="sec-i-th">Connected Person</th>
+    </tr>
+    ${d.connectedPersonsEntries.map(cp => `
+    <tr>
+      <td class="value-col">${escHtml(fJMD(cp.expenditure))}</td>
+      <td class="value-col">${escHtml(fJMD(cp.income))}</td>
+      <td class="label-col">${escHtml(cp.name || '')}</td>
+    </tr>`).join('')}
+  </table>` : ''}
 
   <!-- Step 6: Section I — Summary & Balance Due -->
   <table>
@@ -5526,4 +5902,247 @@ function buildPrintHTML(report, profile = {}) {
 
 </body>
 </html>`;
+}
+
+// ─── Standalone P&L PDF Export ────────────────────────────────────────────────
+
+async function exportPnLPDF(report) {
+  const btn = document.getElementById('export-pnl-pdf-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Building P&L…'; }
+
+  const profile  = getProfile();
+  const html     = buildPnLPrintHTML(report, profile);
+  const filename = `PnL-${report.year}.pdf`;
+
+  const res = await window.electronAPI.exportS04PDF({ htmlContent: html, filename });
+
+  if (btn) { btn.disabled = false; btn.textContent = '📊 Export P&L PDF'; }
+
+  if (!res.success) {
+    if (res.error !== 'Cancelled') toast(`P&L PDF export failed: ${res.error}`, 'error');
+    return;
+  }
+  toast('P&L PDF saved successfully.', 'success');
+}
+
+/**
+ * Build a standalone, print-ready Statement of Income & Expenditure (Profit & Loss)
+ * HTML document (Gross Receipts, Schedule 1 Expenses Lines 8–37 incl. itemized Line 37,
+ * and Net Profit / (Loss)) without the tax-estimate disclaimer banner.
+ */
+function buildPnLPrintHTML(report, profile = {}) {
+  const f      = v => Number(v || 0).toLocaleString('en-JM', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fJMD   = v => {
+    const n = Number(v || 0);
+    return n < 0 ? `($${f(Math.abs(n))})` : `$${f(n)}`;
+  };
+  const today  = new Date().toLocaleDateString('en-JM', { year: 'numeric', month: 'long', day: 'numeric' });
+  const d      = extractS04GuideData(report, profile);
+  const entity = d.prof.businessName || d.prof.fullName || 'Self-Employed Business';
+
+  const expenseRowsHtml = d.schedule1Lines.length
+    ? d.schedule1Lines.map(item => {
+        let html = `
+          <tr>
+            <td class="line-col">${escHtml(String(item.line).padStart(2, '0'))}</td>
+            <td class="label-col">${escHtml(item.label)}</td>
+            <td class="value-col">${escHtml(fJMD(item.amount))}</td>
+          </tr>`;
+        if (item.line === 37 && item.categories.length > 0) {
+          html += item.categories
+            .filter(c => Number(c.amount || 0) > 0)
+            .map(c => `
+              <tr class="sub-row">
+                <td class="line-col"></td>
+                <td class="label-col indent">↳ ${escHtml(c.category || 'Other')}</td>
+                <td class="value-col sub-val">${escHtml(fJMD(c.amount))}</td>
+              </tr>`)
+            .join('');
+        }
+        return html;
+      }).join('')
+    : `
+      <tr>
+        <td class="line-col">37</td>
+        <td class="label-col">Other Operating Expenses</td>
+        <td class="value-col">${escHtml(fJMD(d.sched1TotalExpenses))}</td>
+      </tr>`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<title>Statement of Income &amp; Expenditure (Profit &amp; Loss) — ${escHtml(d.year)}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Arial', sans-serif;
+    font-size: 10pt;
+    color: #1a1a1a;
+    background: #fff;
+    padding: 32px 40px;
+  }
+  .header {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    border-bottom: 2.5px solid #1a5276; padding-bottom: 14px; margin-bottom: 20px;
+  }
+  .header-left h1 { font-size: 16pt; font-weight: 800; color: #1a5276; }
+  .header-left h2 { font-size: 11pt; font-weight: 600; color: #333; margin-top: 3px; }
+  .header-left .meta { font-size: 8.5pt; color: #555; margin-top: 4px; line-height: 1.5; }
+  .header-right { text-align: right; font-size: 8.5pt; color: #555; line-height: 1.6; }
+  .header-right .period { font-size: 10.5pt; font-weight: 700; color: #1a5276; }
+
+  table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+  .sec-row td {
+    background: #1a5276; color: #fff; font-size: 9pt; font-weight: 700;
+    padding: 6px 10px; letter-spacing: 0.04em; text-transform: uppercase;
+    border: 1px solid #1a5276;
+  }
+  .line-col {
+    width: 48px; text-align: center; font-size: 8.5pt; font-weight: 700;
+    color: #1a5276; padding: 6px 6px; border: 1px solid #d5e0ea; background: #f5f9fc;
+  }
+  .label-col { padding: 6px 10px; border: 1px solid #d5e0ea; font-size: 9.5pt; }
+  .label-col.indent { padding-left: 24px; color: #555; font-size: 8.5pt; }
+  .value-col {
+    width: 160px; text-align: right; padding: 6px 12px;
+    border: 1px solid #d5e0ea; font-family: 'Courier New', monospace; font-size: 9.5pt;
+  }
+  .sub-row td { background: #fbfdff; }
+  .sub-val { color: #555; font-size: 8.5pt; }
+  .total-row td {
+    font-weight: 700; background: #eaf1f8; border-top: 1.5px solid #1a5276;
+  }
+  .net-row td {
+    font-weight: 800; font-size: 10.5pt; background: #e3f2e8;
+    border-top: 2px solid #1e8449; border-bottom: 2px solid #1e8449;
+  }
+  .net-row.loss td {
+    background: #fdecea; border-top: 2px solid #c0392b; border-bottom: 2px solid #c0392b;
+  }
+  .net-row .value-col { color: #1e8449; font-size: 11pt; }
+  .net-row.loss .value-col { color: #c0392b; }
+
+  .sig-block { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 36px; }
+  .sig-line { border-bottom: 1px solid #555; min-height: 28px; }
+  .sig-label { font-size: 8pt; color: #666; margin-top: 4px; }
+  .footer {
+    margin-top: 24px; border-top: 1px solid #e0e0e0; padding-top: 8px;
+    font-size: 8pt; color: #888; text-align: center;
+  }
+  @media print { body { padding: 18px 24px; } }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="header-left">
+      <h1>${escHtml(entity)}</h1>
+      <h2>Statement of Income &amp; Expenditure (Profit &amp; Loss)</h2>
+      <div class="meta">
+        ${d.prof.fullName && d.prof.businessName ? `Proprietor: ${escHtml(d.prof.fullName)}<br/>` : ''}
+        ${d.prof.trn ? `TRN: ${escHtml(d.prof.trn)}` : ''}${d.prof.trn && d.prof.address ? ' &nbsp;·&nbsp; ' : ''}${d.prof.address ? escHtml(d.prof.address) : ''}
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="period">For the Year Ended December 31, ${escHtml(d.year)}</div>
+      <div>Currency: Jamaican Dollars (JMD)</div>
+      <div>Prepared: ${escHtml(today)}</div>
+    </div>
+  </div>
+
+  <table>
+    <tr class="sec-row"><td colspan="3">Income</td></tr>
+    <tr>
+      <td class="line-col">01</td>
+      <td class="label-col">Gross Receipts / Sales / Professional Income</td>
+      <td class="value-col">${escHtml(fJMD(d.businessGross))}</td>
+    </tr>
+    <tr class="total-row">
+      <td class="line-col"></td>
+      <td class="label-col">TOTAL GROSS INCOME</td>
+      <td class="value-col">${escHtml(fJMD(d.businessGross))}</td>
+    </tr>
+  </table>
+
+  <table>
+    <tr class="sec-row"><td colspan="3">Operating &amp; Allowable Expenses (Schedule 1, Lines 8–37)</td></tr>
+    ${expenseRowsHtml}
+    <tr class="total-row">
+      <td class="line-col">38</td>
+      <td class="label-col">TOTAL OPERATING EXPENSES</td>
+      <td class="value-col">${escHtml(fJMD(d.sched1TotalExpenses))}</td>
+    </tr>
+  </table>
+
+  <table>
+    <tr class="net-row${d.sched1NetProfit < 0 ? ' loss' : ''}">
+      <td class="line-col">39</td>
+      <td class="label-col">${d.sched1NetProfit < 0 ? 'NET LOSS FOR THE YEAR' : 'NET PROFIT FOR THE YEAR'}</td>
+      <td class="value-col">${escHtml(fJMD(d.sched1NetProfit))}</td>
+    </tr>
+  </table>
+
+  <div class="sig-block">
+    <div>
+      <div class="sig-line"></div>
+      <div class="sig-label">Prepared &amp; Signed By${d.prof.fullName ? ` (${escHtml(d.prof.fullName)})` : ''}</div>
+    </div>
+    <div>
+      <div class="sig-line"></div>
+      <div class="sig-label">Date</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    Statement of Income &amp; Expenditure · Accounting Period: January 1 – December 31, ${escHtml(d.year)} · Amounts in JMD
+  </div>
+</body>
+</html>`;
+}
+
+// ─── Schedule 1 CSV Export ────────────────────────────────────────────────────
+
+function exportSchedule1CSV(report) {
+  const d = extractS04GuideData(report);
+  const csvEsc = v => {
+    const s = String(v ?? '');
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const fmtAmt = v => Number(v || 0).toFixed(2);
+
+  const rows = [
+    ['Line', 'Section', 'Description', 'Amount (JMD)'],
+    ['01', 'Income', 'Gross Receipts / Sales / Income', fmtAmt(d.businessGross)],
+  ];
+
+  if (d.schedule1Lines.length) {
+    for (const item of d.schedule1Lines) {
+      const lineStr = String(item.line).padStart(2, '0');
+      rows.push([lineStr, 'Expenses', item.label, fmtAmt(item.amount)]);
+      if (item.line === 37 && item.categories.length > 0) {
+        for (const c of item.categories) {
+          if (Number(c.amount || 0) > 0) {
+            rows.push(['37 (Item)', 'Other Expenses Detail', c.category || 'Other', fmtAmt(c.amount)]);
+          }
+        }
+      }
+    }
+  } else {
+    rows.push(['37', 'Expenses', 'Other Expenses', fmtAmt(d.sched1TotalExpenses)]);
+  }
+
+  rows.push(['38', 'Summary', 'Total Allowable Expenses', fmtAmt(d.sched1TotalExpenses)]);
+  rows.push(['39', 'Summary', 'Net Profit / (Loss)', fmtAmt(d.sched1NetProfit)]);
+
+  const csvContent = rows.map(r => r.map(csvEsc).join(',')).join('\r\n') + '\r\n';
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement('a');
+  a.href     = url;
+  a.download = `Schedule1-${d.year}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`Downloaded Schedule1-${d.year}.csv`, 'success');
 }

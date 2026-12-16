@@ -4,6 +4,25 @@ All notable changes to MiTax are documented here.
 
 ---
 
+## [1.5.3] — 2026-12-16
+
+### Added
+- **Annual P24, TAJ P24 Modal Breakdown & Bizpay P24 PDF Parser (`src/p24.js`, `src/parsers/p24-pdf.js`, `main.js`, `preload.js`, `renderer/`):**
+  - Added **Full Year / Annual P24** (`month = 0`, default) alongside monthly slips, excluded from monthly employer-overlap warnings.
+  - Added 12 additive encrypted/schema TAJ P24 breakdown fields (`is_current_employment`, previous employment pay/tax `1a`/`1b`, allowances `3a`–`3e`, benefits `4a`–`4c`, and agreed expenses `6c`) with a collapsible modal section and Step 2 (cont.) TAJ Field Guide entries with Smart Copy.
+  - Added `📄 Import P24 PDF` parser (`parseP24Text` / `parseP24Pdf`) for Bizpay / MC Systems `Certificate of Pay and Tax Deducted (P24)` (`P9 - P24 - C7`) PDFs, auto-filling annual P24 fields and saving the extracted NIS # to a blank Taxpayer Profile.
+- **Connected Persons / Related-Party Registry — Schedule 8 (`src/tax/s04.js`, `renderer/`):**
+  - Added a Settings card to manage Connected Persons (`name`, `keywords`, `relationship`, `country`, `location`, `description`), persisted in `localStorage` and passed into `generateS04`.
+  - Tallies exact `income` and net `expenditure` per connected person across active transactions (omitting zero-activity entries) and renders **Step 5 Schedule 8** (`H01` + copy-ready Part II Tables `a` & `b`) in both the TAJ Field Guide and printable PDF.
+- **Standalone P&L PDF & Schedule 1 CSV Exports (`renderer/app.js`, `renderer/index.html`):**
+  - Added `📊 Export P&L PDF` for a standalone Statement of Income & Expenditure (without tax-estimate disclaimers) and `📑 Schedule 1 CSV` for one-click CSV download of TAJ Schedule 1 expense lines.
+
+### Fixed
+- **Draft-first GitHub Release publishing (`.github/workflows/release.yml`):**
+  - Release creation now passes `--draft` and publishes via a final `publish` job (`needs: [release, build]`) only after all OS builds finish uploading `latest.yml` and installers, preventing auto-updaters from seeing an empty release mid-build.
+
+---
+
 ## [1.5.2] — 2026-12-16
 
 ### Improved

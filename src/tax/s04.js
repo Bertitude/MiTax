@@ -255,7 +255,7 @@ function taxParamsStatus(todayStr) {
 
 // ─── Main generator ─────────────────────────────────────────────────────────
 
-async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings = {}, p24Totals = null, transactions = null, categories = null, s04aPaid = 0 }) {
+async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings = {}, p24Totals = null, transactions = null, categories = null, s04aPaid = 0, connectedPersons = [] }) {
   const { params, fallback } = getTaxParams(year);
 
   let allTransactions = Array.isArray(transactions) ? transactions : [];
@@ -335,6 +335,32 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
   let excludedTotal = 0, ignoredTotal = 0;
   let unclassifiedCredits = 0, unclassifiedDebits = 0;
 
+  // Connected Persons (TAJ S04 Section B / Related-Party Disclosures):
+  // normalize user-supplied connected persons and their keyword matchers.
+  const cpTrackers = (Array.isArray(connectedPersons) ? connectedPersons : [])
+    .filter(cp => cp && typeof cp === 'object')
+    .map(cp => {
+      const name = String(cp.name || '').trim();
+      let keywords = [];
+      if (Array.isArray(cp.keywords)) {
+        keywords = cp.keywords.map(k => String(k || '').trim().toLowerCase()).filter(Boolean);
+      } else if (typeof cp.keywords === 'string' && cp.keywords.trim()) {
+        keywords = cp.keywords.split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
+      }
+      if (!keywords.length && name) keywords = [name.toLowerCase()];
+      return {
+        name,
+        keywords,
+        relationship:     String(cp.relationship || '').trim(),
+        country:          String(cp.country      || '').trim(),
+        location:         String(cp.location     || '').trim(),
+        description:      String(cp.description  || '').trim(),
+        incomeCents:      0,
+        expenditureCents: 0,
+      };
+    })
+    .filter(t => t.keywords.length > 0);
+
   for (const tx of allTransactions) {
     // resolveTxAmount: sign from `amount` (honors debit_as_negative), magnitude
     // from `to_base` when present (correct multi-currency conversion) — see
@@ -363,6 +389,21 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
       continue;
     }
 
+    // Connected Persons matching on active income:* and expense transactions
+    if (cpTrackers.length > 0) {
+      const cpHaystack = `${tx.payee || ''} ${tx.notes || ''}`.toLowerCase();
+      for (const tracker of cpTrackers) {
+        if (!tracker.keywords.some(kw => cpHaystack.includes(kw))) continue;
+        if (bucket.startsWith('income:')) {
+          if (amount > 0) tracker.incomeCents += toCents(amount);
+        } else {
+          // expense bucket: debits accumulate expenditure; credits are refunds
+          if (amount < 0) tracker.expenditureCents += toCents(Math.abs(amount));
+          else tracker.expenditureCents -= toCents(amount);
+        }
+      }
+    }
+
     if (bucket.startsWith('income:')) {
       // Credits add; debits in an income category are income reversals
       // (e.g. a refunded client payment) and net against that income type.
@@ -382,6 +423,23 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
       expenses.breakdown[categoryLabel] = (expenses.breakdown[categoryLabel] || 0) - amount;
     }
   }
+
+  // Finalize Connected Persons summary (floor at 0, keep only entries with activity)
+  const cpEntries = cpTrackers
+    .map(t => ({
+      name:        t.name,
+      relationship: t.relationship,
+      country:     t.country,
+      location:    t.location,
+      description: t.description,
+      income:      fromCents(Math.max(0, t.incomeCents)),
+      expenditure: fromCents(Math.max(0, t.expenditureCents)),
+    }))
+    .filter(e => e.income > 0 || e.expenditure > 0);
+  const connectedPersonsReport = {
+    hasTransactions: cpEntries.length > 0,
+    entries:         cpEntries,
+  };
 
   // Floors: refunds can't drive a category (or an income type) below zero on
   // the return — the remainder is simply not deductible/taxable.
@@ -462,6 +520,7 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
                          ? p24Totals.employerCount
                          : (p24Totals?.entryCount > 0 ? 1 : 0),
     overlappingMonths,
+    records:           Array.isArray(p24Totals?.records) ? p24Totals.records : null,
   };
   p24.totalWithheld = roundJMD(p24.nisDeducted + p24.nhtDeducted + p24.edTaxDeducted + p24.payeDeducted);
 
@@ -676,7 +735,11 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
       totalWithheld:           p24.totalWithheld,
       totalIncomeTaxLiability: totalIncomeTaxLiability,
       incomeTaxRefundable:     incomeTaxRefundable,
+      ...(Array.isArray(p24.records) ? { records: p24.records } : {}),
     } : null,
+
+    // Connected Persons (related-party transactions matched by keyword)
+    connectedPersons: connectedPersonsReport,
 
     // Part B: Deductions (actual allowable expenses only — no standard deduction)
     deductions: {
