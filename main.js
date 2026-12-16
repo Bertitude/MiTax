@@ -963,11 +963,14 @@ handle('generate-s04', async (event, { year, manualData, userCategoryMappings })
   try {
     const { generateS04 }          = require('./src/tax/s04');
     const { getP24TotalsForYear }  = require('./src/p24');
+    const { getS04APaidForYear }   = require('./src/filings');
     const p24Totals = getP24TotalsForYear(year);
+    const s04aPaid  = getS04APaidForYear(year);
     const report = await generateS04({
       year, apiKey: activeApiKey(), manualData,
       userCategoryMappings: userCategoryMappings || {},
       p24Totals,
+      s04aPaid,
     });
     return { success: true, data: report };
   } catch (err) {

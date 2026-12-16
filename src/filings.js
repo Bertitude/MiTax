@@ -162,6 +162,20 @@ function getMostRecentS04(year) {
   return decodeRow(row) || null;
 }
 
+/**
+ * Sum amount_paid across all S04A provisional filings for the given year.
+ * Decodes encrypted numeric values in JS since amount_paid is encrypted at rest.
+ */
+function getS04APaidForYear(year) {
+  const db = getDB();
+  const rows = db.prepare(`
+    SELECT amount_paid FROM tax_filings
+    WHERE type = 's04a' AND year = ?
+  `).all(year);
+  const totalCents = rows.reduce((sum, r) => sum + Math.round((decNum(r.amount_paid) || 0) * 100), 0);
+  return totalCents / 100;
+}
+
 // ─── Delete ──────────────────────────────────────────────────────────────────
 
 function deleteFiling(id) {
@@ -169,4 +183,12 @@ function deleteFiling(id) {
   db.prepare('DELETE FROM tax_filings WHERE id = ?').run(id);
 }
 
-module.exports = { saveFiling, updateFiling, getFilingById, getAllFilings, getMostRecentS04, deleteFiling };
+module.exports = {
+  saveFiling,
+  updateFiling,
+  getFilingById,
+  getAllFilings,
+  getMostRecentS04,
+  getS04APaidForYear,
+  deleteFiling,
+};

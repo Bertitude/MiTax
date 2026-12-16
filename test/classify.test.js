@@ -3,7 +3,13 @@
 const test   = require('node:test');
 const assert = require('node:assert/strict');
 
-const { buildClassifier, matchIncomeType, S04_CATEGORY_PACK } = require('../src/tax/classify');
+const {
+  buildClassifier,
+  matchIncomeType,
+  S04_CATEGORY_PACK,
+  SCHEDULE1_EXPENSE_LINES,
+  mapExpenseToSchedule1Line,
+} = require('../src/tax/classify');
 const { generateS04 } = require('../src/tax/s04');
 
 // ─── Word-boundary matching: the false positives that motivated the rewrite ──
@@ -194,4 +200,77 @@ test('buildMonthlyBreakdown: uses classify(tx) — skips transfers/ignored/uncla
   assert.equal(mar.income, 0);
   assert.equal(mar.expenses, 0);
   assert.equal(mar.net, 0);
+});
+
+// ─── TAJ Schedule 1 Page 1 Expense Lines (Lines 8–37) ───────────────────────
+
+test('SCHEDULE1_EXPENSE_LINES: defines all 30 verbatim TAJ Schedule 1 lines (8 through 37)', () => {
+  assert.equal(SCHEDULE1_EXPENSE_LINES.length, 30);
+  assert.deepEqual(
+    SCHEDULE1_EXPENSE_LINES.map(l => l.line),
+    Array.from({ length: 30 }, (_, i) => i + 8),
+  );
+  assert.equal(SCHEDULE1_EXPENSE_LINES[0].label, 'Rent');
+  assert.equal(SCHEDULE1_EXPENSE_LINES[6].label, 'Utilities (Light, Water & Telephone)');
+  assert.equal(SCHEDULE1_EXPENSE_LINES[25].label, 'Royal/Franchises/Licenses/Patent Fees');
+  assert.equal(SCHEDULE1_EXPENSE_LINES[29].label, 'Other Expenses');
+});
+
+test('mapExpenseToSchedule1Line: auto-detects Schedule 1 lines and honors valid user overrides', () => {
+  // Auto defaults
+  assert.equal(mapExpenseToSchedule1Line('Rent Paid (Business)'), 8);
+  assert.equal(mapExpenseToSchedule1Line('Payroll & Wages'), 9);
+  assert.equal(mapExpenseToSchedule1Line('Car Maintenance'), 11);
+  assert.equal(mapExpenseToSchedule1Line('Bank Fees'), 12);
+  assert.equal(mapExpenseToSchedule1Line('Internet & Phone'), 14);
+  assert.equal(mapExpenseToSchedule1Line('Professional Services'), 17);
+  assert.equal(mapExpenseToSchedule1Line('Business Travel'), 20);
+  assert.equal(mapExpenseToSchedule1Line('Advertising & Marketing'), 23);
+  assert.equal(mapExpenseToSchedule1Line('Business Insurance'), 31);
+  assert.equal(mapExpenseToSchedule1Line('Software & Subscriptions'), 33);
+  assert.equal(mapExpenseToSchedule1Line('Home Maintenance'), 34);
+  assert.equal(mapExpenseToSchedule1Line('Office Supplies'), 37);
+  assert.equal(mapExpenseToSchedule1Line(''), 37);
+
+  // User override wins over auto-detect
+  assert.equal(mapExpenseToSchedule1Line('Office Supplies', { schedule1Line: 17 }), 17);
+  assert.equal(mapExpenseToSchedule1Line('Rent Paid', { schedule1Line: '23' }), 23);
+
+  // Out-of-range override falls back to auto-detect
+  assert.equal(mapExpenseToSchedule1Line('Bank Fees', { schedule1Line: 99 }), 12);
+  assert.equal(mapExpenseToSchedule1Line('Bank Fees', { schedule1Line: 5 }), 12);
+});
+
+test('generateS04: report.schedule1 aggregates expenses by Schedule 1 line with user overrides and manual additionalExpenses', async () => {
+  const r = await generateS04({
+    year: 2025,
+    apiKey: null,
+    transactions: [
+      { date: '2025-02-01', amount: 1_000_000, category_id: 1, category_name: 'Business Income', payee: 'CLIENT' },
+      { date: '2025-03-01', amount:   -50_000, category_id: 2, category_name: 'Office Supplies', payee: 'STAPLES' },
+      { date: '2025-03-05', amount:   -30_000, category_id: 6, category_name: 'Internet & Phone', payee: 'FLOW' },
+      { date: '2025-03-10', amount:   -20_000, category_id: 7, category_name: 'Software & Subscriptions', payee: 'GITHUB' },
+    ],
+    categories: [
+      ...CATS,
+      { id: 6, name: 'Internet & Phone' },
+      { id: 7, name: 'Software & Subscriptions' },
+    ],
+    userCategoryMappings: {
+      // Override Office Supplies (auto Line 37) to Line 17 (Professional Fees)
+      2: { isDeductible: true, schedule1Line: 17 },
+    },
+    manualData: { additionalExpenses: 15_000 },
+  });
+
+  assert.equal(r.schedule1.allLines.length, 30);
+  assert.equal(r.schedule1.totalExpenses, 115_000);
+  assert.equal(r.schedule1.tradingTotal, 115_000);
+
+  const byLine = Object.fromEntries(r.schedule1.lines.map(l => [l.line, l]));
+  assert.equal(byLine[14].amount, 30_000);                          // Internet & Phone -> Line 14
+  assert.equal(byLine[17].amount, 50_000);                          // Office Supplies overridden -> Line 17
+  assert.equal(byLine[33].amount, 20_000);                          // Software & Subscriptions -> Line 33
+  assert.equal(byLine[37].amount, 15_000);                          // manual additionalExpenses -> Line 37
+  assert.equal(r.schedule1.lines.length, 4);
 });

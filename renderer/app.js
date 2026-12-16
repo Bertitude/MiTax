@@ -93,6 +93,40 @@ const CAT_MAP_OPTIONS = [
   { value: 'ignore',           label: 'Ignore (exclude from tax)' },
 ];
 
+// TAJ Form S04 Schedule 1 Page 1 Expense Lines (Lines 8–37 verbatim)
+const SCHEDULE1_EXPENSE_LINES = [
+  { line: 8,  label: 'Rent' },
+  { line: 9,  label: 'Salaries and Wages' },
+  { line: 10, label: "Employers' Statutory (NIS, NHT, Ed Tax, HEART)" },
+  { line: 11, label: 'Motor Vehicle Expenses' },
+  { line: 12, label: 'Bank Charges' },
+  { line: 13, label: 'Interest Paid' },
+  { line: 14, label: 'Utilities (Light, Water & Telephone)' },
+  { line: 15, label: 'Legal Fees' },
+  { line: 16, label: 'Accounting Fees' },
+  { line: 17, label: 'Professional Fees' },
+  { line: 18, label: 'Trade License Fee' },
+  { line: 19, label: 'Entertainment' },
+  { line: 20, label: 'Travelling' },
+  { line: 21, label: 'Staff Welfare' },
+  { line: 22, label: 'Transportation' },
+  { line: 23, label: 'Advertising' },
+  { line: 24, label: 'Commission' },
+  { line: 25, label: 'Depreciation' },
+  { line: 26, label: 'Bad Debts' },
+  { line: 27, label: 'Donations' },
+  { line: 28, label: 'Directors Fees' },
+  { line: 29, label: 'Security' },
+  { line: 30, label: 'Management Fees' },
+  { line: 31, label: 'General Insurance' },
+  { line: 32, label: 'Auditing Fees' },
+  { line: 33, label: 'Royal/Franchises/Licenses/Patent Fees' },
+  { line: 34, label: 'Repairs and Maintenance' },
+  { line: 35, label: 'Expenditure on Research and Development' },
+  { line: 36, label: 'Training Expenditure' },
+  { line: 37, label: 'Other Expenses' },
+];
+
 /** Mappings ready for the main process: internal _raw display field stripped. */
 function getCleanCategoryMappings() {
   const clean = {};
@@ -115,38 +149,77 @@ function renderCategoryMappings() {
   const mappings = getCategoryMappings();
   tbody.innerHTML = '';
   cats.forEach(cat => {
-    const id  = String(cat.id);
-    const cur = mappings[id] ? mappings[id]._raw : '';
+    const id      = String(cat.id);
+    const curMap  = mappings[id] || null;
+    const cur     = curMap ? curMap._raw : '';
+    const curLine = curMap && curMap.schedule1Line ? Number(curMap.schedule1Line) : '';
     const opts = CAT_MAP_OPTIONS.map(o =>
       `<option value="${escAttr(o.value)}"${cur === o.value ? ' selected' : ''}>${escHtml(o.label)}</option>`
     ).join('');
+    const sched1Opts = `<option value="">Schedule 1 Line: Auto-detect</option>` +
+      SCHEDULE1_EXPENSE_LINES.map(l =>
+        `<option value="${l.line}"${curLine === l.line ? ' selected' : ''}>Line ${String(l.line).padStart(2, '0')} — ${escHtml(l.label)}</option>`
+      ).join('');
     const cls = cur === 'expense' ? ' mapped-expense' : cur === 'ignore' ? ' mapped-ignore' : cur ? ' mapped' : '';
+    const sched1Cls = curLine ? ' has-line' : '';
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td style="font-size:12px;">${escHtml(cat.name)}</td>
-      <td><select class="cat-map-select${cls}" data-cat-id="${id}">${opts}</select></td>
+      <td style="font-size:12px;vertical-align:top;padding-top:9px;">${escHtml(cat.name)}</td>
+      <td>
+        <select class="cat-map-select${cls}" data-cat-id="${id}">${opts}</select>
+        <select class="cat-map-sched1-select${sched1Cls}" data-cat-id="${id}" title="TAJ Schedule 1 Page 1 expense line (Lines 8–37)" style="${cur === 'expense' ? '' : 'display:none;'}">${sched1Opts}</select>
+      </td>
     `;
     tbody.appendChild(tr);
   });
 
   tbody.querySelectorAll('.cat-map-select').forEach(sel => {
     sel.addEventListener('change', e => {
-      const catId = e.target.dataset.catId;
-      const val   = e.target.value;
+      const catId    = e.target.dataset.catId;
+      const val      = e.target.value;
+      const schedSel = e.target.parentElement?.querySelector('.cat-map-sched1-select');
       e.target.classList.remove('mapped', 'mapped-expense', 'mapped-ignore');
       if      (val === 'expense') e.target.classList.add('mapped-expense');
       else if (val === 'ignore')  e.target.classList.add('mapped-ignore');
       else if (val)               e.target.classList.add('mapped');
       if (!val) {
+        if (schedSel) { schedSel.style.display = 'none'; schedSel.value = ''; schedSel.classList.remove('has-line'); }
         saveCategoryMapping(catId, null);
       } else {
         const mapping = { _raw: val };
         if (val.startsWith('income:')) mapping.incomeType = val.split(':')[1];
-        if (val === 'expense')         mapping.isDeductible = true;
+        if (val === 'expense') {
+          mapping.isDeductible = true;
+          if (schedSel) {
+            schedSel.style.display = '';
+            const lineNum = parseInt(schedSel.value, 10);
+            if (lineNum >= 8 && lineNum <= 37) mapping.schedule1Line = lineNum;
+          }
+        } else if (schedSel) {
+          schedSel.style.display = 'none';
+          schedSel.value = '';
+          schedSel.classList.remove('has-line');
+        }
         if (val === 'ignore')          mapping.ignore = true;
         saveCategoryMapping(catId, mapping);
       }
       updateCatMapBadge();
+    });
+  });
+
+  tbody.querySelectorAll('.cat-map-sched1-select').forEach(sel => {
+    sel.addEventListener('change', e => {
+      const catId   = e.target.dataset.catId;
+      const lineNum = parseInt(e.target.value, 10);
+      const current = getCategoryMappings()[catId] || { _raw: 'expense', isDeductible: true };
+      if (lineNum >= 8 && lineNum <= 37) {
+        current.schedule1Line = lineNum;
+        e.target.classList.add('has-line');
+      } else {
+        delete current.schedule1Line;
+        e.target.classList.remove('has-line');
+      }
+      saveCategoryMapping(catId, current);
     });
   });
   updateCatMapBadge();
@@ -2370,10 +2443,14 @@ function getProfile() {
 
 function saveProfile() {
   const profile = {
-    fullName:     document.getElementById('profile-name')?.value.trim()     || '',
-    trn:          document.getElementById('profile-trn')?.value.trim()      || '',
-    businessName: document.getElementById('profile-business')?.value.trim() || '',
-    address:      document.getElementById('profile-address')?.value.trim()  || '',
+    fullName:          document.getElementById('profile-name')?.value.trim()        || '',
+    trn:               document.getElementById('profile-trn')?.value.trim()         || '',
+    businessName:      document.getElementById('profile-business')?.value.trim()    || '',
+    address:           document.getElementById('profile-address')?.value.trim()     || '',
+    nisNumber:         document.getElementById('profile-nis')?.value.trim()         || '',
+    contactNumber:     document.getElementById('profile-phone')?.value.trim()       || '',
+    startDateOfTrade:  document.getElementById('profile-trade-start')?.value        || '',
+    withinFirst6Years: !!document.getElementById('profile-first-6-years')?.checked,
   };
   localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
   toast('Taxpayer profile saved.', 'success');
@@ -2382,10 +2459,15 @@ function saveProfile() {
 function restoreProfile() {
   const p = getProfile();
   const set = (id, val) => { const el = document.getElementById(id); if (el && val) el.value = val; };
-  set('profile-name',     p.fullName);
-  set('profile-trn',      p.trn);
-  set('profile-business', p.businessName);
-  set('profile-address',  p.address);
+  set('profile-name',        p.fullName);
+  set('profile-trn',         p.trn);
+  set('profile-business',    p.businessName);
+  set('profile-address',     p.address);
+  set('profile-nis',         p.nisNumber);
+  set('profile-phone',       p.contactNumber);
+  set('profile-trade-start', p.startDateOfTrade);
+  const cb = document.getElementById('profile-first-6-years');
+  if (cb) cb.checked = !!p.withinFirst6Years;
 }
 
 function getPrefs() {
@@ -2682,13 +2764,30 @@ async function generateTax() {
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span> Generating…';
 
+  const numVal = id => parseFloat(document.getElementById(id)?.value) || 0;
+  const profile = getProfile();
+  const first6El = document.getElementById('profile-first-6-years');
+  const withinFirst6Years = first6El ? !!first6El.checked : !!profile.withinFirst6Years;
+
   const manualData = {
-    businessIncome:     parseFloat(document.getElementById('tax-business').value)    || 0,
-    foreignIncome:      parseFloat(document.getElementById('tax-foreign').value)     || 0,
-    rentalIncome:       parseFloat(document.getElementById('tax-rental').value)      || 0,
-    investmentIncome:   parseFloat(document.getElementById('tax-investment').value)  || 0,
-    additionalExpenses: parseFloat(document.getElementById('tax-expenses').value)    || 0,
-    lossesBroughtForward: parseFloat(document.getElementById('tax-losses-bf').value) || 0,
+    businessIncome:            numVal('tax-business'),
+    foreignIncome:             numVal('tax-foreign'),
+    rentalIncome:              numVal('tax-rental'),
+    investmentIncome:          numVal('tax-investment'),
+    additionalExpenses:        numVal('tax-expenses'),
+    lossesBroughtForward:      numVal('tax-losses-bf'),
+    capitalAllowances:         numVal('tax-capital-allowances'),
+    covenantedDonations:       numVal('tax-covenanted-donations'),
+    approvedRetirementScheme:  numVal('tax-approved-retirement'),
+    otherDonations:            numVal('tax-other-donations'),
+    contractorsLevy:           numVal('tax-contractors-levy'),
+    solarPvCredit:             numVal('tax-solar-pv'),
+    otherNonRefundableCredits: numVal('tax-other-nr-credits'),
+    interestTaxWithheld:       numVal('tax-interest-wht'),
+    specifiedServices3Pct:     numVal('tax-specified-3pct'),
+    otherRefundableCredits:    numVal('tax-other-ref-credits'),
+    estimatedTaxPaid:          numVal('tax-s04a-paid'),
+    withinFirst6Years,
   };
 
   const result = await window.electronAPI.generateS04({ year, manualData, userCategoryMappings: getCleanCategoryMappings() });
@@ -4516,93 +4615,281 @@ function renderS04AEstimate(est) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
+ * Normalize a MiTax S04 report (v1.5.0 or legacy saved report) into the exact
+ * 6-step Jamaica TAJ Form S04 structure with year-accurate line numbers.
+ * All new fields are guarded with optional chaining and safe defaults.
+ */
+function extractS04GuideData(report, profile = {}) {
+  const r      = report || {};
+  const year   = Number(r.year) || new Date().getFullYear();
+  const params = r.taxParams || {};
+  const inc    = r.income || {};
+  const ded    = r.deductions || {};
+  const contrib = r.contributions || {};
+  const tax    = r.tax || {};
+  const sum    = r.summary || {};
+  const p24    = r.p24 || null;
+  const prof   = (profile && Object.keys(profile).length) ? profile : getProfile();
+
+  // Year-accurate TAJ form line numbers
+  const sectionBTotalLine  = params.sectionBTotalLine ?? (year <= 2021 ? 49 : 50);
+  const sectionFNetLine    = params.sectionFNetLine   ?? (year <= 2022 ? 30 : 31);
+  const hasSolarCredit     = params.hasSolarCredit    ?? (year >= 2023);
+  const nisMaxIncome       = params.nisMaxIncome      ?? 5000000;
+  const nisMinContribution = params.nisMinContribution ?? 13000;
+  const edTaxMinWage       = params.edTaxMinWage      ?? null;
+  const threshold          = r.personalThresholdApplied ?? params.personalThreshold ?? 1500096;
+  const band1Max           = params.incomeTaxBand1Max ?? 6000000;
+  const rate1              = params.incomeTaxRate1    ?? 0.25;
+  const rate2              = params.incomeTaxRate2    ?? 0.30;
+
+  // Step 2 — Section B & Schedule 1 Page 1
+  const businessGross      = inc.businessProfessionalIncome || 0;
+  const businessExpenses   = ded.allowableBusinessExpenses  || 0;
+  const rentalIncome       = inc.rentalIncome               || 0;
+  const employmentIncome   = inc.employmentIncome           || 0;
+  const investmentIncome   = inc.investmentIncome           || 0;
+  const foreignIncome      = inc.foreignSourcedIncome       || 0;
+  const otherIncome        = inc.otherIncome                || 0;
+  const seGross            = inc.selfEmployedGrossIncome ?? Math.max(0, (inc.grossIncome || 0) - employmentIncome);
+  const seNetProfit        = r.selfEmployedNetProfit ?? Math.max(0, seGross - businessExpenses);
+  const businessNetProfit  = r.schedule1?.netProfit ?? Math.max(0, businessGross - businessExpenses);
+  const sectionBTotal      = r.sectionB?.totalIncome ?? (businessNetProfit + rentalIncome + employmentIncome + investmentIncome + foreignIncome + otherIncome);
+
+  const rawSched1Lines = Array.isArray(r.schedule1?.lines) ? r.schedule1.lines : [];
+  const schedule1Lines = rawSched1Lines
+    .map(item => ({
+      line:   Number(item.line),
+      label:  item.label || (SCHEDULE1_EXPENSE_LINES.find(l => l.line === Number(item.line))?.label) || `Line ${item.line}`,
+      amount: Number(item.amount ?? item.total ?? 0),
+    }))
+    .filter(item => item.amount > 0)
+    .sort((a, b) => a.line - b.line);
+  const sched1TotalExpenses = r.schedule1?.totalExpenses ?? businessExpenses;
+  const sched1NetProfit     = r.schedule1?.netProfit ?? (businessGross - sched1TotalExpenses);
+
+  // Step 3 — Sections C, D & E
+  const secD = r.sectionD || {};
+  const capitalAllowances        = secD.capitalAllowances        ?? ded.capitalAllowances        ?? 0;
+  const covenantedDonations      = secD.covenantedDonations      ?? ded.covenantedDonations      ?? 0;
+  const seNis                    = secD.seNis                    ?? contrib.nis                  ?? 0;
+  const lossApplied              = secD.availableLosses          ?? secD.lossApplied             ?? r.lossRelief?.lossApplied ?? 0;
+  const approvedRetirementScheme = secD.approvedRetirementScheme ?? ded.approvedRetirementScheme ?? 0;
+  const otherDonations           = secD.otherDonations           ?? ded.otherDonations           ?? 0;
+  const statutoryIncomeFinal     = secD.statutoryIncome          ?? r.statutoryIncomeAfterLoss   ?? r.statutoryIncome ?? 0;
+  const p24Pension               = p24 ? (p24.pensionDeducted || 0) : 0;
+  const p24NisOver               = p24 ? (p24.nisOverpayment  || 0) : 0;
+
+  // Step 4 — Section F (Income Tax)
+  const secF = r.sectionF || {};
+  const band1Taxable = secF.band1Income ?? secF.band1Taxable ?? Math.max(0, Math.min(statutoryIncomeFinal, band1Max) - threshold);
+  const band1Tax     = secF.band1Tax    ?? Math.round(band1Taxable * rate1 * 100) / 100;
+  const band2Taxable = secF.band2Income ?? secF.band2Taxable ?? Math.max(0, statutoryIncomeFinal - Math.max(band1Max, threshold));
+  const band2Tax     = secF.band2Tax    ?? Math.round(band2Taxable * rate2 * 100) / 100;
+  const taxBeforeCredits = secF.totalTaxBeforeCredits ?? secF.taxBeforeCredits ?? tax.totalIncomeTaxLiability ?? Math.round((band1Tax + band2Tax) * 100) / 100;
+
+  const contractorsLevy           = secF.contractorsLevy           ?? 0;
+  const otherNonRefundableCredits = secF.otherNonRefundableCredits ?? 0;
+  const solarPvCredit             = hasSolarCredit ? (secF.solarPvCredit ?? 0) : 0;
+  const totalNonRefundable        = secF.totalNonRefundableCredits ?? Math.round((contractorsLevy + otherNonRefundableCredits + solarPvCredit) * 100) / 100;
+  const taxAfterNonRefundable     = secF.taxAfterNonRefundable     ?? Math.max(0, Math.round((taxBeforeCredits - totalNonRefundable) * 100) / 100);
+
+  const payeCredit             = secF.payeDeducted           ?? p24?.payeDeducted ?? 0;
+  const interestTaxWithheld    = secF.interestTaxWithheld    ?? 0;
+  const specifiedServices3Pct  = secF.specifiedServices3Pct  ?? 0;
+  const otherRefundableCredits = secF.otherRefundableCredits ?? 0;
+  const totalRefundable        = secF.totalRefundableCredits ?? Math.round((payeCredit + interestTaxWithheld + specifiedServices3Pct + otherRefundableCredits) * 100) / 100;
+
+  const netIncomeTaxPayable    = secF.netTaxPayable    ?? tax.incomeTax           ?? Math.max(0, Math.round((taxAfterNonRefundable - totalRefundable) * 100) / 100);
+  const incomeTaxRefundable    = secF.netTaxRefundable ?? tax.incomeTaxRefundable ?? sum.incomeTaxRefundable ?? Math.max(0, Math.round((totalRefundable - taxAfterNonRefundable) * 100) / 100);
+
+  // Step 4 — Section G (Education Tax)
+  const secG = r.sectionG || {};
+  const edInvestmentExcluded = secG.investmentExcluded ?? investmentIncome;
+  const edAssessableEarnings = secG.assessableEarnings ?? Math.max(0, (r.selfEmployedStatutoryIncome ?? Math.max(0, seNetProfit - seNis)) - investmentIncome);
+  const edTaxPayable         = secG.seEdTax            ?? secG.edTaxPayable ?? contrib.educationTax ?? 0;
+  const edP24Withheld        = secG.p24EdTax           ?? p24?.edTaxDeducted   ?? 0;
+  const edNetPayable         = secG.netEdTax           ?? contrib.educationTax ?? 0;
+  const edMinWageExempt      = secG.minWageExempt      ?? (edTaxMinWage != null && edAssessableEarnings > 0 && edAssessableEarnings < edTaxMinWage && edNetPayable === 0);
+
+  // Step 5 — Schedule A (NHT) & Schedule B (NIS)
+  const nhtAssessable   = r.scheduleA?.assessableEarnings ?? Math.max(0, seNetProfit - investmentIncome);
+  const seNht           = contrib.nht ?? 0;
+  const nisFloorApplied = r.scheduleB?.nisFloorApplied ?? r.scheduleB?.minFloorApplied ?? (seNis === nisMinContribution && seNetProfit > 0);
+
+  // Step 6 — Section I (Summary & Balance Due)
+  const secI = r.sectionI || null;
+  const normSecIRow = (entry, fallbackPayable) => {
+    if (entry && typeof entry === 'object') {
+      const payable       = Number(entry.payable ?? entry.netPayable ?? fallbackPayable ?? 0);
+      const estimatedPaid = Number(entry.estimatedPaid ?? entry.s04aPaid ?? 0);
+      const balanceDue    = Number(entry.balanceDue ?? Math.max(0, Math.round((payable - estimatedPaid) * 100) / 100));
+      return { payable, estimatedPaid, balanceDue };
+    }
+    const payable = Number(entry ?? fallbackPayable ?? 0);
+    return { payable, estimatedPaid: 0, balanceDue: payable };
+  };
+  const secIIncomeTax = normSecIRow(secI?.incomeTax,    netIncomeTaxPayable);
+  const secIEdTax     = normSecIRow(secI?.educationTax, edNetPayable);
+  const secINis       = normSecIRow(secI?.nis,          seNis);
+  const secINht       = normSecIRow(secI?.nht,          seNht);
+  const secITotalPayable       = Number(secI?.totalPayable       ?? Math.round((secIIncomeTax.payable + secIEdTax.payable + secINis.payable + secINht.payable) * 100) / 100);
+  const secITotalEstimatedPaid = Number(secI?.totalEstimatedPaid ?? Math.round((secIIncomeTax.estimatedPaid + secIEdTax.estimatedPaid + secINis.estimatedPaid + secINht.estimatedPaid) * 100) / 100);
+  const secITotalBalanceDue    = Number(secI?.totalBalanceDue    ?? Math.max(0, Math.round((secITotalPayable - secITotalEstimatedPaid) * 100) / 100));
+
+  return {
+    year, params, inc, ded, contrib, tax, sum, p24, prof,
+    sectionBTotalLine, sectionFNetLine, hasSolarCredit,
+    nisMaxIncome, nisMinContribution, edTaxMinWage, threshold, band1Max, rate1, rate2,
+    businessGross, businessExpenses, businessNetProfit, rentalIncome, employmentIncome,
+    investmentIncome, foreignIncome, otherIncome, seGross, seNetProfit, sectionBTotal,
+    schedule1Lines, sched1TotalExpenses, sched1NetProfit,
+    capitalAllowances, covenantedDonations, seNis, lossApplied, approvedRetirementScheme,
+    otherDonations, statutoryIncomeFinal, p24Pension, p24NisOver,
+    band1Taxable, band1Tax, band2Taxable, band2Tax, taxBeforeCredits,
+    contractorsLevy, otherNonRefundableCredits, solarPvCredit, totalNonRefundable, taxAfterNonRefundable,
+    payeCredit, interestTaxWithheld, specifiedServices3Pct, otherRefundableCredits, totalRefundable,
+    netIncomeTaxPayable, incomeTaxRefundable,
+    edInvestmentExcluded, edAssessableEarnings, edTaxPayable, edP24Withheld, edNetPayable, edMinWageExempt,
+    nhtAssessable, seNht, nisFloorApplied,
+    sectionI: {
+      incomeTax:          secIIncomeTax,
+      educationTax:       secIEdTax,
+      nis:                secINis,
+      nht:                secINht,
+      totalPayable:       secITotalPayable,
+      totalEstimatedPaid: secITotalEstimatedPaid,
+      totalBalanceDue:    secITotalBalanceDue,
+    },
+  };
+}
+
+/**
  * Build the TAJ S04 field mapping card as a DOM element.
- * Each row maps a TAJ form line number + field label to the computed MiTax value,
- * with a one-click copy button so the user can paste directly into mytaxes.ads.taj.gov.jm.
+ * Aligned to TAJ e-Services' actual 6-step Form S04 wizard (2021–2027), with
+ * year-accurate line numbers and one-click Copy buttons for mytaxes.ads.taj.gov.jm.
  */
 function buildFieldMappingCard(report) {
-  const f     = v => Number(v || 0).toLocaleString('en-JM', { minimumFractionDigits: 2 });
-  const fJMD  = v => `$${f(v)} JMD`;
+  const f    = v => Number(v || 0).toLocaleString('en-JM', { minimumFractionDigits: 2 });
+  const fJMD = v => `$${f(v)} JMD`;
+  const d    = extractS04GuideData(report);
 
-  const p24         = report.p24 || null;
-  const p24Pension  = p24 ? (p24.pensionDeducted || 0) : 0;
-  const p24NisOver  = p24 ? (p24.nisOverpayment || 0) : 0;
-  const seGross     = report.income.selfEmployedGrossIncome ?? Math.max(0, (report.income.grossIncome || 0) - (report.income.employmentIncome || 0));
-  const seNetProfit = report.selfEmployedNetProfit ?? Math.max(0, seGross - (report.deductions.allowableBusinessExpenses || 0));
-  const totalItax   = report.tax.totalIncomeTaxLiability ?? report.tax.incomeTax ?? 0;
-  const itaxRefund  = report.tax.incomeTaxRefundable ?? report.summary?.incomeTaxRefundable ?? 0;
+  const nrTotalLine   = d.hasSolarCredit ? 'F19' : 'F18';
+  const afterNrLine   = d.hasSolarCredit ? 'F20' : 'F19';
+  const refTotalLine  = d.hasSolarCredit ? 'F30' : 'F29b';
+  const fNetLineLabel = `F${d.sectionFNetLine}`;
+  const bTotalLabel   = `B${d.sectionBTotalLine}`;
 
-  const statutoryFormula = p24
-    ? `Net SE Profit − SE NIS + P24 Gross − Effective P24 NIS${p24Pension > 0 ? ' − P24 Pension' : ''}`
-    : 'Net SE Profit − SE NIS';
-  const chargeableFormula = `Combined Statutory Income after NIS${p24Pension > 0 ? ', P24 Pension' : ''}${report.lossRelief ? ' & Loss Relief' : ''} − Personal Threshold`;
+  const edMinWageNote = d.edMinWageExempt
+    ? ` — Exempt (Sec G Note 3: below $${f(d.edTaxMinWage)} min wage)`
+    : (d.edTaxMinWage ? ` (Min wage threshold: $${f(d.edTaxMinWage)})` : '');
 
-  // TAJ S04 form field definitions  (line, TAJ label, value, css-class)
   const SECTIONS = [
     {
-      title: p24 ? 'Part A — Income (Self-Employment & P24 Employment)' : 'Part A — Income from Self-Employment',
+      title: 'Step 1 — General Information',
       rows: [
-        ['A1', 'Business / Professional Income',               fJMD(report.income.businessProfessionalIncome), ''],
-        ['A2', 'Foreign-Sourced Income',                       fJMD(report.income.foreignSourcedIncome),       ''],
-        ['A3', 'Investment Income (Dividends / Interest)',     fJMD(report.income.investmentIncome),           ''],
-        ['A4', 'Rental Income',                                fJMD(report.income.rentalIncome),               ''],
-        ['A5', 'Other Income',                                 fJMD(report.income.otherIncome),                ''],
-        ['A6', 'Employment Income (P24)',                      fJMD(report.income.employmentIncome),           ''],
-        ['A7', 'TOTAL GROSS INCOME  (A1 + A2 + A3 + A4 + A5 + A6)', fJMD(report.income.grossIncome),          'total'],
+        ['NIS',   'NIS Number',               d.prof.nisNumber        || '— (set in Settings → Taxpayer Profile)', ''],
+        ['TEL',   'Contact Number',           d.prof.contactNumber    || '— (set in Settings → Taxpayer Profile)', ''],
+        ['TRADE', 'Start Date of Trade',      d.prof.startDateOfTrade || '— (set in Settings → Taxpayer Profile)', ''],
+        ['RES',   'Resident Status',          'Resident (Jamaica)', ''],
+        ['PER',   'Accounting Period',        `January 1 – December 31, ${d.year}`, ''],
       ],
     },
     {
-      title: 'Part B — Allowable Deductions & Statutory Income',
+      title: `Step 2 — Section B: Summary of Income (Total: Line ${d.sectionBTotalLine})`,
       rows: [
-        ['B8',  'Allowable Business Expenses  (Actual)',       fJMD(report.deductions.allowableBusinessExpenses), ''],
-        ['B9',  'Self-Employed Net Profit  (pre-NIS)',         fJMD(seNetProfit), ''],
-        ...(p24Pension > 0 ? [
-          ['B9b', 'P24 Approved Pension / Superannuation Deducted', fJMD(p24Pension), ''],
-        ] : []),
-        ['B10', `${p24 ? 'COMBINED STATUTORY INCOME' : 'STATUTORY INCOME'}  (${statutoryFormula})`, fJMD(report.statutoryIncome), 'total'],
+        ['B01',    'Gross Receipts / Sales (Business / Profession)',   fJMD(d.businessGross),     ''],
+        ['B04',    'Allowable Business Expenses (from Schedule 1)',    fJMD(d.businessExpenses),  ''],
+        ['B07',    'Net Profit from Business / Profession',            fJMD(d.businessNetProfit), ''],
+        ['B09/11', 'Rental Income',                                    fJMD(d.rentalIncome),      ''],
+        ['B12/24', 'Employment Income (P24 Gross Emoluments)',         fJMD(d.employmentIncome),  ''],
+        ['B32/37', 'Investment Income (Dividends / Interest)',         fJMD(d.investmentIncome),  ''],
+        ['B38/45', 'Income from Outside the Island (Foreign-Sourced)', fJMD(d.foreignIncome),     ''],
+        ['B47',    'Other Income',                                     fJMD(d.otherIncome),       ''],
+        [bTotalLabel, `TOTAL INCOME  (Section B Line ${d.sectionBTotalLine})`, fJMD(d.sectionBTotal), 'total'],
+      ],
+    },
+    {
+      title: 'Step 2 (cont.) — Schedule 1 Page 1: Allowable Business Expenses (Lines 8–37)',
+      rows: [
+        ...(d.schedule1Lines.length
+          ? d.schedule1Lines.map(item => [
+              `S1-${String(item.line).padStart(2, '0')}`,
+              item.label,
+              fJMD(item.amount),
+              '',
+            ])
+          : [['S1-37', 'Other Expenses (unitemized / legacy report)', fJMD(d.sched1TotalExpenses), '']]),
+        ['S1-38', 'TOTAL ALLOWABLE EXPENSES  (Schedule 1 Line 38)', fJMD(d.sched1TotalExpenses), 'total'],
+        ['S1-39', 'NET PROFIT / (LOSS)  (Schedule 1 Line 39)',      fJMD(d.sched1NetProfit),     'total'],
+      ],
+    },
+    {
+      title: 'Step 3 — Sections C, D & E: Deductions, Losses & Statutory Income',
+      rows: [
+        ['D01', 'Capital Allowances',                                            fJMD(d.capitalAllowances),        ''],
+        ['D02', 'Covenanted Donations',                                          fJMD(d.covenantedDonations),      ''],
+        ['D04', 'Self-Employed NIS Contributions (6% SE)',                       fJMD(d.seNis),                    ''],
+        ['D05', `Available Losses Claimed (Section E Line 4)${report.lossRelief?.capApplied ? ' — 50% cap applied' : ''}`, fJMD(d.lossApplied), ''],
         ...(report.lossRelief ? [
-          ['B11', 'Losses Brought Forward (from prior S04 filings)', fJMD(report.lossRelief.lossesBroughtForward), ''],
-          ['B12', `Allowable Loss Claimed${report.lossRelief.capApplied ? '  (capped at 50% of SE statutory income)' : ''}`, fJMD(report.lossRelief.lossApplied), ''],
-          ['B13', 'STATUTORY INCOME AFTER LOSS RELIEF  (B10 − B12)', fJMD(report.statutoryIncomeAfterLoss), 'total'],
-          ['B14', `Losses to Carry Forward to ${Number(report.year) + 1}`, fJMD(report.lossRelief.lossCarriedForward), ''],
+          ['E-BF', 'Section E — Losses Brought Forward (from prior S04)',        fJMD(report.lossRelief.lossesBroughtForward), ''],
+          ['E-CF', `Section E — Losses Carried Forward to ${d.year + 1}`,        fJMD(report.lossRelief.lossCarriedForward),   ''],
         ] : []),
+        ['D06', 'Approved Retirement Scheme',                                    fJMD(d.approvedRetirementScheme), ''],
+        ['D07', 'Other Donations',                                               fJMD(d.otherDonations),           ''],
+        ...(d.p24Pension > 0 ? [
+          ['P24', 'P24 Approved Pension / Superannuation (already deducted)',    fJMD(d.p24Pension),               ''],
+        ] : []),
+        ['D09', 'STATUTORY INCOME  (Section D Line 9)',                          fJMD(d.statutoryIncomeFinal),     'total'],
       ],
     },
     {
-      title: 'Part C — Self-Employed Statutory Contributions (Due on S04)',
+      title: 'Step 4 — Section F: Income Tax',
       rows: [
-        ['C15', `NIS Contributions  (6% self-employed${p24 ? ', shared $5M ceiling' : ', $5M ceiling'})`, fJMD(report.contributions.nis), ''],
-        ['C16', 'NHT Contributions  (3% self-employed on SE net profit)',   fJMD(report.contributions.nht),           ''],
-        ['C17', 'Education Tax  (2.25% on post-NIS SE statutory income)',   fJMD(report.contributions.educationTax),  ''],
-        ['C18', 'TOTAL SELF-EMPLOYED CONTRIBUTIONS  (C15 + C16 + C17)',     fJMD(report.contributions.totalContributions), 'total'],
+        ['F02',    'Statutory Income',                                           fJMD(d.statutoryIncomeFinal), ''],
+        ['F03',    '0% Personal Income Tax Threshold',                           fJMD(d.threshold),            ''],
+        ['F05/06', `25% Band (${fJMD(d.band1Taxable)} @ 25%)`,                   fJMD(d.band1Tax),             ''],
+        ['F07/08', `30% Band (${fJMD(d.band2Taxable)} @ 30% above $${f(d.band1Max)})`, fJMD(d.band2Tax),       ''],
+        ['F11',    'TOTAL INCOME TAX BEFORE CREDITS  (Line 11)',                 fJMD(d.taxBeforeCredits),     'total'],
+        ['F13',    "Non-Refundable: Contractor's Levy",                          fJMD(d.contractorsLevy),      'credit'],
+        ['F16',    'Non-Refundable: Other Credits',                              fJMD(d.otherNonRefundableCredits), 'credit'],
+        ...(d.hasSolarCredit ? [
+          ['F18',  'Non-Refundable: Residential Solar PV Credit (2023+)',        fJMD(d.solarPvCredit),        'credit'],
+        ] : []),
+        [nrTotalLine, `Total Non-Refundable Credits  (Line ${nrTotalLine.slice(1)})`, fJMD(d.totalNonRefundable), 'credit'],
+        [afterNrLine, `Tax After Non-Refundable Credits  (Line ${afterNrLine.slice(1)})`, fJMD(d.taxAfterNonRefundable), ''],
+        ['F21',    'Refundable: PAYE Income Tax Withheld (P24)',                 fJMD(d.payeCredit),           'credit'],
+        ['F23',    'Refundable: Tax Deducted from Gross Interest',               fJMD(d.interestTaxWithheld),  'credit'],
+        ['F24',    'Refundable: 3% Tax Withheld on Specified Services',          fJMD(d.specifiedServices3Pct),'credit'],
+        ['F29',    'Refundable: Other Credits',                                  fJMD(d.otherRefundableCredits), 'credit'],
+        [refTotalLine, 'Total Refundable Credits',                               fJMD(d.totalRefundable),      'credit'],
+        [fNetLineLabel, d.incomeTaxRefundable > 0
+          ? `NET INCOME TAX REFUNDABLE  (Section F Line ${d.sectionFNetLine})`
+          : `NET INCOME TAX PAYABLE  (Section F Line ${d.sectionFNetLine})`,
+          d.incomeTaxRefundable > 0 ? `(${fJMD(d.incomeTaxRefundable)})` : fJMD(d.netIncomeTaxPayable),
+          d.incomeTaxRefundable > 0 ? 'credit' : 'total'],
       ],
     },
     {
-      title: 'Part D — Chargeable Income & Income Tax',
+      title: 'Step 4 (cont.) — Section G: Education Tax (2.25% SE)',
       rows: [
-        ['D19', 'Income Tax Threshold (Personal Allowance)',                fJMD(report.personalThresholdApplied), ''],
-        ['D20', `CHARGEABLE INCOME  (${chargeableFormula})`,                fJMD(report.chargeableIncome), 'total'],
-        ['D21', 'Total Income Tax Liability  (25% up to $6M statutory / 30% above)', fJMD(totalItax), ''],
-        ...(p24 ? [
-          ['D22', 'Less: P24 PAYE Income Tax Credit (already withheld)',    fJMD(p24.payeDeducted), 'credit'],
-          ['D23', 'Additional Income Tax Payable on S04',                   fJMD(report.tax.incomeTax), 'total'],
-          ...(itaxRefund > 0 ? [
-            ['D24', 'Income Tax Refundable (PAYE Overpayment)',             fJMD(itaxRefund), 'credit'],
-          ] : []),
-        ] : []),
+        ['G01', 'Investment Income Excluded from Education Tax',                 fJMD(d.edInvestmentExcluded), ''],
+        ['G03', `Assessable Earnings for Education Tax${edMinWageNote}`,         fJMD(d.edAssessableEarnings), ''],
+        ['G04', 'Education Tax Payable (2.25% on Line 3)',                       fJMD(d.edTaxPayable),         ''],
+        ['G05', 'P24 Education Tax Withheld (Employment — informational)',       fJMD(d.edP24Withheld),        'credit'],
+        ['G06', 'NET EDUCATION TAX PAYABLE ON S04  (Section G Line 6)',          fJMD(d.edNetPayable),         'total'],
       ],
     },
     {
-      title: 'Part E — Summary & Refunds',
+      title: 'Step 5 — Schedule A (NHT 3% SE) & Schedule B (NIS 6% SE)',
       rows: [
-        ['E25', `TOTAL ADDITIONAL TAX PAYABLE ON S04  (C18 + ${p24 ? 'D23' : 'D21'})`, fJMD(report.totalTaxPayable), 'total'],
-        ...(itaxRefund > 0 ? [
-          ['E26', 'Income Tax Refundable (TAJ PAYE Overpayment)',           fJMD(itaxRefund), 'credit'],
+        ['A-BASE', 'Schedule A — NHT Assessable SE Net Profit (excl. Investment & P24)', fJMD(d.nhtAssessable), ''],
+        ['A-NHT',  'Schedule A — Self-Employed NHT Payable (3%, no ceiling)',            fJMD(d.seNht),         'total'],
+        ['B-CAP',  `Schedule B — NIS Shared Ceiling ($${f(d.nisMaxIncome)}) / Min Floor ($${f(d.nisMinContribution)})`, d.nisFloorApplied ? `Floor applied ($${f(d.nisMinContribution)})` : `$${f(d.nisMaxIncome)} ceiling`, ''],
+        ['B-NIS',  'Schedule B — Self-Employed NIS Payable (6% SE)',                     fJMD(d.seNis),         'total'],
+        ...(d.p24NisOver > 0 ? [
+          ['MLSS', 'P24 Employee NIS Overpayment (claim separately from MLSS/TAJ)',      fJMD(d.p24NisOver),    'credit'],
         ] : []),
-        ...(p24NisOver > 0 ? [
-          ['E27', 'MLSS / TAJ NIS Overpayment Refund (claim separately — not credited to S04)', fJMD(p24NisOver), 'credit'],
-        ] : []),
-        ['E28', 'Net Income After Tax',                                     fJMD(report.summary.netIncomeAfterTax), 'credit'],
       ],
     },
   ];
@@ -4611,7 +4898,7 @@ function buildFieldMappingCard(report) {
   card.className = 'card';
   card.style.cssText = 'margin-top:16px;display:none;';  // hidden until toggled
 
-  let sectionsHtml = SECTIONS.map(sec => `
+  const sectionsHtml = SECTIONS.map(sec => `
     <div class="field-map-section">
       <div class="field-map-section-title">${escHtml(sec.title)}</div>
       ${sec.rows.map(([line, label, value, cls]) => `
@@ -4625,19 +4912,66 @@ function buildFieldMappingCard(report) {
     </div>
   `).join('');
 
+  const secIRows = [
+    ['01', 'Income Tax',                            d.sectionI.incomeTax],
+    ['02', 'Education Tax',                         d.sectionI.educationTax],
+    ['03', 'National Insurance Scheme (NIS)',       d.sectionI.nis],
+    ['04', 'National Housing Trust (NHT)',          d.sectionI.nht],
+  ];
+
+  const sectionIHtml = `
+    <div class="field-map-section">
+      <div class="field-map-section-title">Step 6 — Section I: Summary &amp; Balance Due (Lines 01–04)</div>
+      <table class="field-map-sec-i">
+        <thead>
+          <tr>
+            <th style="width:42px;">Line</th>
+            <th>Tax Type</th>
+            <th class="num">(a) Net Payable</th>
+            <th class="num">(b) Est. S04A Paid</th>
+            <th class="num">(c) Balance Due</th>
+            <th style="width:60px;"></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${secIRows.map(([line, label, r]) => `
+            <tr>
+              <td><span class="field-map-line">${escHtml(line)}</span></td>
+              <td>${escHtml(label)}</td>
+              <td class="num">${escHtml(fJMD(r.payable))}</td>
+              <td class="num" style="color:var(--accent2);">${escHtml(fJMD(r.estimatedPaid))}</td>
+              <td class="num" style="font-weight:700;">${escHtml(fJMD(r.balanceDue))}</td>
+              <td style="text-align:right;"><button class="field-map-copy" data-value="${escAttr(fJMD(r.balanceDue))}" title="Copy Balance Due">Copy</button></td>
+            </tr>
+          `).join('')}
+          <tr class="total-row">
+            <td><span class="field-map-line">TOT</span></td>
+            <td>TOTAL S04 LIABILITY &amp; BALANCE DUE</td>
+            <td class="num">${escHtml(fJMD(d.sectionI.totalPayable))}</td>
+            <td class="num" style="color:var(--accent2);">${escHtml(fJMD(d.sectionI.totalEstimatedPaid))}</td>
+            <td class="num" style="color:var(--warn);">${escHtml(fJMD(d.sectionI.totalBalanceDue))}</td>
+            <td style="text-align:right;"><button class="field-map-copy" data-value="${escAttr(fJMD(d.sectionI.totalBalanceDue))}" title="Copy Total Balance Due">Copy</button></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+
   card.innerHTML = `
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap;">
       <div style="flex:1;">
-        <div style="font-size:15px;font-weight:700;">📋 TAJ e-Services Field Guide</div>
+        <div style="font-size:15px;font-weight:700;">📋 TAJ e-Services Field Guide (6-Step Form S04)</div>
         <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
-          Maps each MiTax figure to the exact field on the
-          <a href="#" id="taj-link-in-card" style="color:var(--accent);">TAJ e-Services S04 form</a>.
-          Click <strong>Copy</strong> to copy a value, then paste directly into mytaxes.ads.taj.gov.jm.
+          Maps each MiTax figure to the live 6-step
+          <a href="#" id="taj-link-in-card" style="color:var(--accent);">TAJ e-Services Form S04</a>
+          (Sec B Line ${d.sectionBTotalLine}, Sec F Line ${d.sectionFNetLine}).
+          Click <strong>Copy</strong> to paste directly into mytaxes.ads.taj.gov.jm.
         </div>
       </div>
-      <span class="badge" style="background:rgba(88,166,255,0.15);color:var(--accent);font-size:10px;">Tax Year ${escHtml(report.year)}</span>
+      <span class="badge" style="background:rgba(88,166,255,0.15);color:var(--accent);font-size:10px;">Tax Year ${escHtml(d.year)}</span>
     </div>
     ${sectionsHtml}
+    ${sectionIHtml}
     <div style="margin-top:12px;padding:10px;background:var(--surface2);border-radius:6px;font-size:11px;color:var(--text-muted);line-height:1.7;">
       ⚠ These figures are MiTax estimates only. Verify with your actual records before submitting to TAJ.
       All amounts are in JMD. Consult a qualified tax practitioner for official advice.
@@ -4690,34 +5024,31 @@ async function exportS04PDF(report) {
 
 /**
  * Build a fully self-contained, print-ready HTML document that mirrors the
- * official TAJ S04 form layout.  All CSS is inlined so Chromium's PDF
- * engine renders it correctly with no external dependencies.
+ * live 6-step Jamaica TAJ Form S04 layout (2021–2027). All CSS is inlined so
+ * Chromium's PDF engine renders it correctly with no external dependencies.
  */
 function buildPrintHTML(report, profile = {}) {
   const f     = v => Number(v || 0).toLocaleString('en-JM', { minimumFractionDigits: 2 });
   const fJMD  = v => `$${f(v)}`;
   const today = new Date().toLocaleDateString('en-JM', { year: 'numeric', month: 'long', day: 'numeric' });
+  const d     = extractS04GuideData(report, profile);
 
-  const params      = report.taxParams || {};
-  const p24         = report.p24 || null;
-  const p24Pension  = p24 ? (p24.pensionDeducted || 0) : 0;
-  const p24NisOver  = p24 ? (p24.nisOverpayment || 0) : 0;
-  const p24Overlaps = p24 && Array.isArray(p24.overlappingMonths) ? p24.overlappingMonths : [];
-  const maxEmpNis   = (params.nisMaxIncome || 5000000) * (params.nisRateEmployee || 0.03);
-  const seGross     = report.income.selfEmployedGrossIncome ?? Math.max(0, (report.income.grossIncome || 0) - (report.income.employmentIncome || 0));
-  const seNetProfit = report.selfEmployedNetProfit ?? Math.max(0, seGross - (report.deductions.allowableBusinessExpenses || 0));
-  const totalItax   = report.tax.totalIncomeTaxLiability ?? report.tax.incomeTax ?? 0;
-  const itaxRefund  = report.tax.incomeTaxRefundable ?? report.summary?.incomeTaxRefundable ?? 0;
+  const p24Overlaps = d.p24 && Array.isArray(d.p24.overlappingMonths) ? d.p24.overlappingMonths : [];
+  const maxEmpNis   = d.nisMaxIncome * (d.params.nisRateEmployee || 0.03);
   const overlapMonthNames = p24Overlaps
     .map(m => MONTH_NAMES[(Number(m) || 1) - 1] || String(m))
     .join(', ');
 
-  const statutoryFormula = p24
-    ? `Net SE Profit − SE NIS + P24 Gross − Effective P24 NIS${p24Pension > 0 ? ' − P24 Pension' : ''}`
-    : 'Net SE Profit − SE NIS';
-  const chargeableFormula = `Combined Statutory Income after NIS${p24Pension > 0 ? ', P24 Pension' : ''}${report.lossRelief ? ' & Loss Relief' : ''} − Personal Threshold`;
+  const nrTotalLine   = d.hasSolarCredit ? 'F19' : 'F18';
+  const afterNrLine   = d.hasSolarCredit ? 'F20' : 'F19';
+  const refTotalLine  = d.hasSolarCredit ? 'F30' : 'F29b';
+  const fNetLineLabel = `F${d.sectionFNetLine}`;
+  const bTotalLabel   = `B${d.sectionBTotalLine}`;
+  const edMinWageNote = d.edMinWageExempt
+    ? ` — Exempt (Sec G Note 3: below $${f(d.edTaxMinWage)} min wage)`
+    : '';
 
-  const row  = (line, label, value, bold = false, indent = false) => `
+  const row = (line, label, value, bold = false, indent = false) => `
     <tr class="${bold ? 'total-row' : ''}">
       <td class="line-col">${escHtml(line)}</td>
       <td class="label-col${indent ? ' indent' : ''}">${escHtml(label)}</td>
@@ -4727,30 +5058,37 @@ function buildPrintHTML(report, profile = {}) {
   const sectionHeader = title => `
     <tr class="section-header"><td colspan="3">${escHtml(title)}</td></tr>`;
 
+  const secIRows = [
+    ['01', 'Income Tax',                      d.sectionI.incomeTax],
+    ['02', 'Education Tax',                   d.sectionI.educationTax],
+    ['03', 'National Insurance Scheme (NIS)', d.sectionI.nis],
+    ['04', 'National Housing Trust (NHT)',    d.sectionI.nht],
+  ];
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8"/>
-<title>S04 Tax Return — ${escHtml(report.year)}</title>
+<title>S04 Tax Return — ${escHtml(d.year)}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     font-family: 'Arial', sans-serif;
-    font-size: 10pt;
+    font-size: 9.5pt;
     color: #1a1a1a;
     background: #fff;
-    padding: 28px 36px;
+    padding: 24px 32px;
   }
 
   /* ── Header ─────────────────────────────────── */
-  .header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 18px; border-bottom: 2.5px solid #1a5276; padding-bottom: 14px; }
-  .header-left h1 { font-size: 18pt; font-weight: 900; color: #1a5276; letter-spacing: -0.3px; }
-  .header-left h2 { font-size: 10pt; font-weight: 400; color: #555; margin-top: 2px; }
-  .header-right { text-align: right; font-size: 9pt; color: #555; line-height: 1.7; }
-  .header-right .tax-year { font-size: 14pt; font-weight: 800; color: #1a5276; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px; border-bottom: 2.5px solid #1a5276; padding-bottom: 12px; }
+  .header-left h1 { font-size: 17pt; font-weight: 900; color: #1a5276; letter-spacing: -0.3px; }
+  .header-left h2 { font-size: 9.5pt; font-weight: 400; color: #555; margin-top: 2px; }
+  .header-right { text-align: right; font-size: 8.5pt; color: #555; line-height: 1.65; }
+  .header-right .tax-year { font-size: 13.5pt; font-weight: 800; color: #1a5276; }
   .estimate-banner {
     background: #fff3cd; border: 1px solid #ffc107; border-radius: 5px;
-    padding: 6px 12px; font-size: 9pt; color: #856404;
+    padding: 6px 12px; font-size: 8.5pt; color: #856404;
     margin-bottom: 10px; text-align: center; font-weight: 600;
   }
   .alert-banner {
@@ -4759,57 +5097,53 @@ function buildPrintHTML(report, profile = {}) {
     margin-bottom: 10px; line-height: 1.5;
   }
 
-  /* ── Taxpayer Info Box ───────────────────────── */
-  .info-box { border: 1px solid #c8d6e0; border-radius: 5px; padding: 10px 14px; margin-bottom: 18px; background: #f4f8fb; }
+  /* ── Step 1: Taxpayer Info Box ───────────────── */
+  .info-box { border: 1px solid #c8d6e0; border-radius: 5px; padding: 10px 14px; margin-bottom: 14px; background: #f4f8fb; }
   .info-box .info-title { font-size: 8pt; font-weight: 700; color: #1a5276; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 7px; }
-  .info-grid { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8px 16px; }
-  .info-field label { display: block; font-size: 7.5pt; color: #888; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 2px; }
-  .info-field .info-value { font-size: 9.5pt; font-weight: 600; border-bottom: 1px solid #c8d6e0; padding-bottom: 2px; min-height: 16px; }
+  .info-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 14px; }
+  .info-field label { display: block; font-size: 7pt; color: #666; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 2px; }
+  .info-field .info-value { font-size: 9pt; font-weight: 600; border-bottom: 1px solid #c8d6e0; padding-bottom: 2px; min-height: 15px; }
   .info-field .info-value.blank { color: #aaa; font-style: italic; font-weight: 400; }
 
-  /* ── Main Table ──────────────────────────────── */
-  table { width: 100%; border-collapse: collapse; margin-bottom: 6px; }
-  .line-col  { width: 48px; font-size: 8.5pt; font-weight: 700; color: #1a5276; text-align: center; vertical-align: middle; padding: 5px 6px; border: 1px solid #d0dde8; background: #f4f8fb; }
-  .label-col { padding: 5px 10px; border: 1px solid #d0dde8; vertical-align: middle; font-size: 9.5pt; }
-  .label-col.indent { padding-left: 22px; }
-  .value-col { width: 150px; text-align: right; padding: 5px 12px; border: 1px solid #d0dde8; font-family: 'Courier New', monospace; font-size: 9.5pt; vertical-align: middle; }
-  .section-header td { background: #1a5276; color: #fff; font-size: 9pt; font-weight: 700; padding: 5px 10px; letter-spacing: 0.03em; border: 1px solid #1a5276; }
+  /* ── Main Tables ─────────────────────────────── */
+  table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+  .line-col  { width: 54px; font-size: 8pt; font-weight: 700; color: #1a5276; text-align: center; vertical-align: middle; padding: 4px 6px; border: 1px solid #d0dde8; background: #f4f8fb; }
+  .label-col { padding: 4px 9px; border: 1px solid #d0dde8; vertical-align: middle; font-size: 9pt; }
+  .label-col.indent { padding-left: 20px; }
+  .value-col { width: 145px; text-align: right; padding: 4px 10px; border: 1px solid #d0dde8; font-family: 'Courier New', monospace; font-size: 9pt; vertical-align: middle; }
+  .section-header td { background: #1a5276; color: #fff; font-size: 8.5pt; font-weight: 700; padding: 5px 10px; letter-spacing: 0.03em; border: 1px solid #1a5276; }
   .total-row .label-col { font-weight: 700; background: #eaf1f8; }
-  .total-row .value-col { font-weight: 800; background: #eaf1f8; font-size: 10pt; }
+  .total-row .value-col { font-weight: 800; background: #eaf1f8; font-size: 9.5pt; }
+  .sec-i-th { background: #eaf1f8; color: #1a5276; font-size: 8pt; font-weight: 700; padding: 5px 8px; border: 1px solid #d0dde8; text-align: left; }
+  .sec-i-th.num { text-align: right; }
 
   /* ── Summary Box ─────────────────────────────── */
   .summary-box {
     border: 2px solid #1a5276; border-radius: 5px;
-    padding: 12px 16px; margin-top: 16px; background: #f4f8fb;
+    padding: 10px 14px; margin-bottom: 14px; background: #f4f8fb;
     display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
   }
   .summary-box .summary-item { text-align: center; }
-  .summary-box .summary-label { font-size: 8pt; color: #555; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
-  .summary-box .summary-value { font-size: 13pt; font-weight: 800; margin-top: 2px; }
+  .summary-box .summary-label { font-size: 7.5pt; color: #555; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .summary-box .summary-value { font-size: 12pt; font-weight: 800; margin-top: 2px; }
   .summary-box .summary-value.tax   { color: #c0392b; }
   .summary-box .summary-value.net   { color: #1e8449; }
   .summary-box .summary-value.gross { color: #1a5276; }
 
-  /* ── Contributions grid ──────────────────────── */
-  .contributions-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 12px 0; }
-  .contrib-card { border: 1px solid #c8d6e0; border-radius: 4px; padding: 8px 10px; text-align: center; background: #f9fcff; }
-  .contrib-card .c-label { font-size: 8pt; color: #555; font-weight: 700; text-transform: uppercase; }
-  .contrib-card .c-value { font-size: 10pt; font-weight: 800; color: #1a5276; margin-top: 3px; font-family: 'Courier New', monospace; }
-
   /* ── Notes ───────────────────────────────────── */
-  .notes { margin-top: 16px; border-top: 1px solid #c8d6e0; padding-top: 10px; }
-  .notes p { font-size: 7.5pt; color: #777; line-height: 1.7; margin-bottom: 2px; }
+  .notes { margin-top: 14px; border-top: 1px solid #c8d6e0; padding-top: 8px; }
+  .notes p { font-size: 7.5pt; color: #666; line-height: 1.65; margin-bottom: 2px; }
   .notes p::before { content: '• '; color: #1a5276; }
 
   /* ── Signature block ─────────────────────────── */
-  .sig-block { margin-top: 20px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
-  .sig-field { border-bottom: 1px solid #555; padding-bottom: 3px; min-height: 28px; }
+  .sig-block { margin-top: 18px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
+  .sig-field { border-bottom: 1px solid #555; padding-bottom: 3px; min-height: 26px; }
   .sig-label { font-size: 7.5pt; color: #888; margin-top: 4px; text-align: center; }
 
   /* ── Footer ──────────────────────────────────── */
-  .footer { margin-top: 14px; font-size: 7.5pt; color: #aaa; text-align: center; border-top: 1px solid #eee; padding-top: 6px; }
+  .footer { margin-top: 12px; font-size: 7.5pt; color: #aaa; text-align: center; border-top: 1px solid #eee; padding-top: 6px; }
 
-  @media print { body { padding: 16px 24px; } }
+  @media print { body { padding: 14px 20px; } }
 </style>
 </head>
 <body>
@@ -4817,166 +5151,207 @@ function buildPrintHTML(report, profile = {}) {
   <!-- Header -->
   <div class="header">
     <div class="header-left">
-      <h1>S04 — Self-Employed Income Tax Return</h1>
-      <h2>Tax Administration Jamaica (TAJ) &nbsp;·&nbsp; Income Tax Act</h2>
+      <h1>Form S04 — Self-Employed Annual Return</h1>
+      <h2>Tax Administration Jamaica (TAJ) &nbsp;·&nbsp; Income Tax Act (6-Step Layout)</h2>
     </div>
     <div class="header-right">
-      <div class="tax-year">Tax Year ${escHtml(report.year)}</div>
+      <div class="tax-year">Tax Year ${escHtml(d.year)}</div>
       <div>Generated: ${escHtml(today)}</div>
-      <div style="font-size:8pt;margin-top:4px;">January 1 – December 31, ${escHtml(report.year)}</div>
+      <div style="font-size:8pt;margin-top:3px;">Accounting Period: January 1 – December 31, ${escHtml(d.year)}</div>
     </div>
   </div>
 
   <div class="estimate-banner">
-    ⚠ ESTIMATE FOR REFERENCE ONLY — Verify all figures before submitting to TAJ. Not a legal filing document.${params.provisional ? ` (${escHtml(report.year)} tax parameters are provisional pending TAJ's Technical Advisory.)` : ''}
+    ⚠ ESTIMATE FOR REFERENCE ONLY — Verify all figures before submitting to TAJ. Not a legal filing document.${d.params.provisional ? ` (${escHtml(d.year)} tax parameters are provisional pending TAJ's Technical Advisory.)` : ''}
   </div>
 
   ${p24Overlaps.length > 0 ? `
   <div class="estimate-banner" style="text-align:left;font-weight:400;">
-    <strong>⚠ Overlapping P24 Employers (${escHtml(overlapMonthNames)}):</strong> Multiple employers in the same month may each have applied the monthly threshold (reconciled below) and combined NIS may exceed the $5,000,000 annual ceiling.
+    <strong>⚠ Overlapping P24 Employers (${escHtml(overlapMonthNames)}):</strong> Multiple employers in the same month may each have applied the monthly threshold (reconciled below) and combined NIS may exceed the $${f(d.nisMaxIncome)} annual ceiling.
   </div>` : ''}
 
-  ${p24NisOver > 0 ? `
+  ${d.p24NisOver > 0 ? `
   <div class="alert-banner">
-    <strong>⚠ MLSS / TAJ NIS Overpayment Refund (${fJMD(p24NisOver)}):</strong> Employers withheld ${fJMD(p24.nisDeducted)} in employee NIS, exceeding the ${fJMD(maxEmpNis)} annual employee maximum. Claim ${fJMD(p24NisOver)} separately from MLSS / TAJ (not credited against S04 Income Tax).
+    <strong>⚠ MLSS / TAJ NIS Overpayment Refund (${fJMD(d.p24NisOver)}):</strong> Employers withheld ${fJMD(d.p24.nisDeducted)} in employee NIS, exceeding the ${fJMD(maxEmpNis)} annual employee maximum. Claim ${fJMD(d.p24NisOver)} separately from MLSS / TAJ (not credited against S04 Income Tax).
   </div>` : ''}
 
-  <!-- Taxpayer Info -->
+  <!-- Step 1: General Information -->
   <div class="info-box">
-    <div class="info-title">Taxpayer Information</div>
+    <div class="info-title">Step 1 — General Information</div>
     <div class="info-grid">
       <div class="info-field">
         <label>Full Legal Name</label>
-        <div class="info-value ${profile.fullName ? '' : 'blank'}">${profile.fullName ? escHtml(profile.fullName) : '________________________________'}</div>
+        <div class="info-value ${d.prof.fullName ? '' : 'blank'}">${d.prof.fullName ? escHtml(d.prof.fullName) : '____________________'}</div>
       </div>
       <div class="info-field">
         <label>TRN</label>
-        <div class="info-value ${profile.trn ? '' : 'blank'}">${profile.trn ? escHtml(profile.trn) : '___-___-___'}</div>
+        <div class="info-value ${d.prof.trn ? '' : 'blank'}">${d.prof.trn ? escHtml(d.prof.trn) : '___-___-___'}</div>
+      </div>
+      <div class="info-field">
+        <label>NIS Number</label>
+        <div class="info-value ${d.prof.nisNumber ? '' : 'blank'}">${d.prof.nisNumber ? escHtml(d.prof.nisNumber) : '__________'}</div>
+      </div>
+      <div class="info-field">
+        <label>Contact Number</label>
+        <div class="info-value ${d.prof.contactNumber ? '' : 'blank'}">${d.prof.contactNumber ? escHtml(d.prof.contactNumber) : '(876)-___-____'}</div>
       </div>
       <div class="info-field">
         <label>Business / Trading Name</label>
-        <div class="info-value ${profile.businessName ? '' : 'blank'}">${profile.businessName ? escHtml(profile.businessName) : '________________________________'}</div>
+        <div class="info-value ${d.prof.businessName ? '' : 'blank'}">${d.prof.businessName ? escHtml(d.prof.businessName) : '____________________'}</div>
       </div>
       <div class="info-field">
         <label>Address</label>
-        <div class="info-value ${profile.address ? '' : 'blank'}">${profile.address ? escHtml(profile.address) : '________________________________'}</div>
+        <div class="info-value ${d.prof.address ? '' : 'blank'}">${d.prof.address ? escHtml(d.prof.address) : '____________________'}</div>
+      </div>
+      <div class="info-field">
+        <label>Start Date of Trade</label>
+        <div class="info-value ${d.prof.startDateOfTrade ? '' : 'blank'}">${d.prof.startDateOfTrade ? escHtml(d.prof.startDateOfTrade) : 'YYYY-MM-DD'}</div>
+      </div>
+      <div class="info-field">
+        <label>Resident Status / Period</label>
+        <div class="info-value">Resident · Jan 1–Dec 31, ${escHtml(d.year)}</div>
       </div>
     </div>
   </div>
 
-  <!-- Summary (top level) -->
+  <!-- Top-level Summary -->
   <div class="summary-box">
     <div class="summary-item">
-      <div class="summary-label">Gross Income</div>
-      <div class="summary-value gross">${fJMD(report.income.grossIncome)}</div>
+      <div class="summary-label">Total Income (Sec B)</div>
+      <div class="summary-value gross">${fJMD(d.sectionBTotal)}</div>
     </div>
     <div class="summary-item">
-      <div class="summary-label">${p24 ? 'Combined Statutory' : 'Statutory Income'}</div>
-      <div class="summary-value gross">${fJMD(report.statutoryIncome)}</div>
+      <div class="summary-label">Statutory Income (D09)</div>
+      <div class="summary-value gross">${fJMD(d.statutoryIncomeFinal)}</div>
     </div>
     <div class="summary-item">
-      <div class="summary-label">Chargeable Income</div>
-      <div class="summary-value gross">${fJMD(report.chargeableIncome)}</div>
+      <div class="summary-label">Total Payable (Sec I)</div>
+      <div class="summary-value tax">${fJMD(d.sectionI.totalPayable)}</div>
     </div>
     <div class="summary-item">
-      <div class="summary-label">${p24 ? 'Additional Tax on S04' : 'Total Tax Payable'}</div>
-      <div class="summary-value tax">${fJMD(report.totalTaxPayable)}</div>
+      <div class="summary-label">Balance Due (Col c)</div>
+      <div class="summary-value tax">${fJMD(d.sectionI.totalBalanceDue)}</div>
     </div>
-    ${itaxRefund > 0 ? `
+    ${d.incomeTaxRefundable > 0 ? `
     <div class="summary-item">
-      <div class="summary-label">PAYE Refundable</div>
-      <div class="summary-value net">${fJMD(itaxRefund)}</div>
+      <div class="summary-label">Income Tax Refundable</div>
+      <div class="summary-value net">${fJMD(d.incomeTaxRefundable)}</div>
     </div>` : ''}
     <div class="summary-item">
       <div class="summary-label">Net After Tax</div>
-      <div class="summary-value net">${fJMD(report.summary.netIncomeAfterTax)}</div>
-    </div>
-    <div class="summary-item">
-      <div class="summary-label">Effective Rate</div>
-      <div class="summary-value gross">${escHtml(report.tax.effectiveRate)}</div>
+      <div class="summary-value net">${fJMD(d.sum.netIncomeAfterTax)}</div>
     </div>
   </div>
 
-  <!-- Part A -->
-  <table style="margin-top:16px;">
-    ${sectionHeader(p24 ? 'PART A — INCOME (SELF-EMPLOYMENT & P24 EMPLOYMENT)' : 'PART A — INCOME FROM SELF-EMPLOYMENT')}
-    ${row('A1', 'Business / Professional Income',                   fJMD(report.income.businessProfessionalIncome))}
-    ${row('A2', 'Foreign-Sourced Income',                           fJMD(report.income.foreignSourcedIncome))}
-    ${row('A3', 'Investment Income (Dividends, Interest, etc.)',    fJMD(report.income.investmentIncome))}
-    ${row('A4', 'Rental Income',                                    fJMD(report.income.rentalIncome))}
-    ${row('A5', 'Other Income',                                     fJMD(report.income.otherIncome))}
-    ${row('A6', 'Employment Income (P24)',                          fJMD(report.income.employmentIncome))}
-    ${row('A7', 'TOTAL GROSS INCOME  (A1 + A2 + A3 + A4 + A5 + A6)', fJMD(report.income.grossIncome), true)}
+  <!-- Step 2: Section B — Summary of Income -->
+  <table>
+    ${sectionHeader(`STEP 2 — SECTION B: SUMMARY OF INCOME (TOTAL LINE ${d.sectionBTotalLine})`)}
+    ${row('B01',    'Gross Receipts / Sales (Business / Profession)',   fJMD(d.businessGross))}
+    ${row('B04',    'Allowable Business Expenses (Schedule 1 Line 38)', fJMD(d.businessExpenses))}
+    ${row('B07',    'Net Profit from Business / Profession',            fJMD(d.businessNetProfit))}
+    ${row('B09/11', 'Rental Income',                                    fJMD(d.rentalIncome))}
+    ${row('B12/24', 'Employment Income (P24 Gross Emoluments)',         fJMD(d.employmentIncome))}
+    ${row('B32/37', 'Investment Income (Dividends / Interest)',         fJMD(d.investmentIncome))}
+    ${row('B38/45', 'Income from Outside the Island (Foreign-Sourced)', fJMD(d.foreignIncome))}
+    ${row('B47',    'Other Income',                                     fJMD(d.otherIncome))}
+    ${row(bTotalLabel, `TOTAL INCOME  (Section B Line ${d.sectionBTotalLine})`, fJMD(d.sectionBTotal), true)}
   </table>
 
-  <!-- Part B -->
+  <!-- Step 2 (cont.): Schedule 1 Page 1 -->
   <table>
-    ${sectionHeader('PART B — ALLOWABLE DEDUCTIONS & STATUTORY INCOME')}
-    ${row('B8',  'Allowable Business Expenses  (Actual)',           fJMD(report.deductions.allowableBusinessExpenses))}
-    ${row('B9',  'Self-Employed Net Profit  (pre-NIS)',             fJMD(seNetProfit))}
-    ${p24Pension > 0 ? row('B9b', 'P24 Approved Pension / Superannuation Deducted', fJMD(p24Pension)) : ''}
-    ${row('B10', `${p24 ? 'COMBINED STATUTORY INCOME' : 'STATUTORY INCOME'}  (${statutoryFormula})`, fJMD(report.statutoryIncome), true)}
-    ${report.lossRelief ? `
-    ${row('B11', 'Losses Brought Forward (from prior S04 filings)', fJMD(report.lossRelief.lossesBroughtForward))}
-    ${row('B12', `Allowable Loss Claimed${report.lossRelief.capApplied ? '  (capped at 50% of SE statutory income)' : ''}`, fJMD(report.lossRelief.lossApplied))}
-    ${row('B13', 'STATUTORY INCOME AFTER LOSS RELIEF  (B10 − B12)', fJMD(report.statutoryIncomeAfterLoss), true)}
-    ${row('B14', `Losses to Carry Forward to ${Number(report.year) + 1}`, fJMD(report.lossRelief.lossCarriedForward))}
-    ` : ''}
+    ${sectionHeader('STEP 2 (CONT.) — SCHEDULE 1 PAGE 1: ALLOWABLE BUSINESS EXPENSES (LINES 8–37)')}
+    ${d.schedule1Lines.length
+      ? d.schedule1Lines.map(item => row(`S1-${String(item.line).padStart(2, '0')}`, item.label, fJMD(item.amount))).join('')
+      : row('S1-37', 'Other Expenses (unitemized / legacy report)', fJMD(d.sched1TotalExpenses))}
+    ${row('S1-38', 'TOTAL ALLOWABLE EXPENSES  (Schedule 1 Line 38)', fJMD(d.sched1TotalExpenses), true)}
+    ${row('S1-39', 'NET PROFIT / (LOSS)  (Schedule 1 Line 39)',      fJMD(d.sched1NetProfit), true)}
   </table>
 
-  <!-- Part C contributions grid -->
-  <div class="contributions-grid">
-    <div class="contrib-card">
-      <div class="c-label">C15 — NIS (6% SE)</div>
-      <div class="c-value">${fJMD(report.contributions.nis)}</div>
-    </div>
-    <div class="contrib-card">
-      <div class="c-label">C16 — NHT (3% SE)</div>
-      <div class="c-value">${fJMD(report.contributions.nht)}</div>
-    </div>
-    <div class="contrib-card">
-      <div class="c-label">C17 — Ed Tax (2.25% post-NIS)</div>
-      <div class="c-value">${fJMD(report.contributions.educationTax)}</div>
-    </div>
-    <div class="contrib-card" style="background:#eaf1f8;border-color:#1a5276;">
-      <div class="c-label" style="color:#1a5276;">C18 — Total SE Contributions</div>
-      <div class="c-value">${fJMD(report.contributions.totalContributions)}</div>
-    </div>
-  </div>
-
-  <!-- Part D -->
+  <!-- Step 3: Sections C, D & E -->
   <table>
-    ${sectionHeader('PART D — CHARGEABLE INCOME & INCOME TAX')}
-    ${row('D19', 'Less: Income Tax Threshold (Personal Allowance)',  fJMD(report.personalThresholdApplied))}
-    ${row('D20', `CHARGEABLE INCOME  (${chargeableFormula})`,        fJMD(report.chargeableIncome), true)}
-    ${row('D21', 'Total Income Tax Liability  (25% up to $6M statutory / 30% above)', fJMD(totalItax))}
-    ${p24 ? `
-    ${row('D22', 'Less: P24 PAYE Income Tax Credit (already withheld)', fJMD(p24.payeDeducted))}
-    ${row('D23', 'Additional Income Tax Payable on S04',             fJMD(report.tax.incomeTax), true)}
-    ${itaxRefund > 0 ? row('D24', 'Income Tax Refundable (PAYE Overpayment)', fJMD(itaxRefund), true) : ''}
-    ` : ''}
+    ${sectionHeader('STEP 3 — SECTIONS C, D & E: DEDUCTIONS, LOSSES & STATUTORY INCOME')}
+    ${row('D01', 'Capital Allowances',                                            fJMD(d.capitalAllowances))}
+    ${row('D02', 'Covenanted Donations',                                          fJMD(d.covenantedDonations))}
+    ${row('D04', 'Self-Employed NIS Contributions (6% SE)',                       fJMD(d.seNis))}
+    ${row('D05', `Available Losses Claimed (Section E Line 4)${report.lossRelief?.capApplied ? ' — 50% cap applied' : ''}`, fJMD(d.lossApplied))}
+    ${report.lossRelief ? row('E-BF', 'Section E — Losses Brought Forward (from prior S04)', fJMD(report.lossRelief.lossesBroughtForward), false, true) : ''}
+    ${report.lossRelief ? row('E-CF', `Section E — Losses Carried Forward to ${d.year + 1}`, fJMD(report.lossRelief.lossCarriedForward), false, true) : ''}
+    ${row('D06', 'Approved Retirement Scheme',                                    fJMD(d.approvedRetirementScheme))}
+    ${row('D07', 'Other Donations',                                               fJMD(d.otherDonations))}
+    ${d.p24Pension > 0 ? row('P24', 'P24 Approved Pension / Superannuation Deducted', fJMD(d.p24Pension), false, true) : ''}
+    ${row('D09', 'STATUTORY INCOME  (Section D Line 9)',                          fJMD(d.statutoryIncomeFinal), true)}
   </table>
 
-  ${p24 ? `
-  <!-- P24 Withholdings Summary -->
+  <!-- Step 4: Section F — Income Tax -->
   <table>
-    ${sectionHeader('PART E — P24 EMPLOYMENT WITHHOLDINGS (REMITTED VIA PAYE)')}
-    ${p24Pension > 0 ? row('P1', 'Approved Pension / Superannuation Deducted', fJMD(p24Pension)) : ''}
-    ${row('P2', `Employee NIS Withheld (3%)${p24NisOver > 0 ? ` — Overpaid by ${fJMD(p24NisOver)} (MLSS refund)` : ''}`, fJMD(p24.nisDeducted))}
-    ${row('P3', 'Employee NHT Withheld (2%)',                        fJMD(p24.nhtDeducted))}
-    ${row('P4', 'Education Tax Withheld (2.25%)',                    fJMD(p24.edTaxDeducted))}
-    ${row('P5', 'PAYE Income Tax Withheld (credited at D22)',        fJMD(p24.payeDeducted))}
-    ${row('P6', 'TOTAL P24 STATUTORY WITHHOLDINGS',                  fJMD(p24.totalWithheld), true)}
+    ${sectionHeader(`STEP 4 — SECTION F: INCOME TAX (NET LINE ${d.sectionFNetLine})`)}
+    ${row('F02',    'Statutory Income',                                           fJMD(d.statutoryIncomeFinal))}
+    ${row('F03',    '0% Personal Income Tax Threshold',                           fJMD(d.threshold))}
+    ${row('F05/06', `25% Tax Band (${fJMD(d.band1Taxable)} @ 25%)`,               fJMD(d.band1Tax))}
+    ${row('F07/08', `30% Tax Band (${fJMD(d.band2Taxable)} @ 30% above $${f(d.band1Max)})`, fJMD(d.band2Tax))}
+    ${row('F11',    'TOTAL INCOME TAX BEFORE CREDITS  (Line 11)',                 fJMD(d.taxBeforeCredits), true)}
+    ${row('F13',    "Non-Refundable Credit: Contractor's Levy",                   fJMD(d.contractorsLevy), false, true)}
+    ${row('F16',    'Non-Refundable Credit: Other Non-Refundable Credits',        fJMD(d.otherNonRefundableCredits), false, true)}
+    ${d.hasSolarCredit ? row('F18', 'Non-Refundable Credit: Residential Solar PV Credit (2023+)', fJMD(d.solarPvCredit), false, true) : ''}
+    ${row(nrTotalLine, `Total Non-Refundable Credits  (Line ${nrTotalLine.slice(1)})`, fJMD(d.totalNonRefundable))}
+    ${row(afterNrLine, `Tax After Non-Refundable Credits  (Line ${afterNrLine.slice(1)})`, fJMD(d.taxAfterNonRefundable))}
+    ${row('F21',    'Refundable Credit: PAYE Income Tax Withheld (P24)',          fJMD(d.payeCredit), false, true)}
+    ${row('F23',    'Refundable Credit: Tax Deducted from Gross Interest',        fJMD(d.interestTaxWithheld), false, true)}
+    ${row('F24',    'Refundable Credit: 3% Tax Withheld on Specified Services',   fJMD(d.specifiedServices3Pct), false, true)}
+    ${row('F29',    'Refundable Credit: Other Refundable Credits',                fJMD(d.otherRefundableCredits), false, true)}
+    ${row(refTotalLine, 'Total Refundable Credits',                               fJMD(d.totalRefundable))}
+    ${row(fNetLineLabel,
+      d.incomeTaxRefundable > 0
+        ? `NET INCOME TAX REFUNDABLE  (Section F Line ${d.sectionFNetLine})`
+        : `NET INCOME TAX PAYABLE  (Section F Line ${d.sectionFNetLine})`,
+      d.incomeTaxRefundable > 0 ? `(${fJMD(d.incomeTaxRefundable)})` : fJMD(d.netIncomeTaxPayable), true)}
   </table>
-  ` : ''}
 
-  <!-- Total Tax Payable -->
+  <!-- Step 4 (cont.): Section G — Education Tax -->
   <table>
-    ${sectionHeader('TOTAL TAX PAYABLE & REFUNDS')}
-    ${row('E25', `TOTAL ADDITIONAL TAX PAYABLE ON S04  (C18 + ${p24 ? 'D23' : 'D21'})`, fJMD(report.totalTaxPayable), true)}
-    ${itaxRefund > 0 ? row('E26', 'Income Tax Refundable (TAJ PAYE Overpayment)', fJMD(itaxRefund), true) : ''}
-    ${p24NisOver > 0 ? row('E27', 'MLSS / TAJ NIS Overpayment Refund (claim separately — not credited to S04)', fJMD(p24NisOver), true) : ''}
-    ${row('E28', 'Net Income After Tax',                             fJMD(report.summary.netIncomeAfterTax), true)}
+    ${sectionHeader('STEP 4 (CONT.) — SECTION G: EDUCATION TAX (2.25% SELF-EMPLOYED)')}
+    ${row('G01', 'Investment Income Excluded',                                    fJMD(d.edInvestmentExcluded))}
+    ${row('G03', `Assessable Earnings for Education Tax${edMinWageNote}`,         fJMD(d.edAssessableEarnings))}
+    ${row('G04', 'Education Tax Payable (2.25%)',                                 fJMD(d.edTaxPayable))}
+    ${row('G05', 'P24 Education Tax Withheld (Employment — informational)',       fJMD(d.edP24Withheld))}
+    ${row('G06', 'NET EDUCATION TAX PAYABLE ON S04  (Section G Line 6)',          fJMD(d.edNetPayable), true)}
+  </table>
+
+  <!-- Step 5: Schedule A (NHT) & Schedule B (NIS) -->
+  <table>
+    ${sectionHeader('STEP 5 — SCHEDULE A (NHT 3% SE) & SCHEDULE B (NIS 6% SE)')}
+    ${row('A-BASE', 'Schedule A — NHT Assessable SE Net Profit (excl. Investment & P24)', fJMD(d.nhtAssessable))}
+    ${row('A-NHT',  'Schedule A — Self-Employed NHT Payable (3%, no ceiling)',            fJMD(d.seNht), true)}
+    ${row('B-CAP',  `Schedule B — NIS Shared Ceiling ($${f(d.nisMaxIncome)}) / Min Floor ($${f(d.nisMinContribution)})`, d.nisFloorApplied ? `Floor applied ($${f(d.nisMinContribution)})` : `$${f(d.nisMaxIncome)} ceiling`)}
+    ${row('B-NIS',  'Schedule B — Self-Employed NIS Payable (6% SE)',                     fJMD(d.seNis), true)}
+    ${d.p24NisOver > 0 ? row('MLSS', 'P24 Employee NIS Overpayment (claim separately from MLSS/TAJ)', fJMD(d.p24NisOver), false, true) : ''}
+  </table>
+
+  <!-- Step 6: Section I — Summary & Balance Due -->
+  <table>
+    <tr class="section-header"><td colspan="5">STEP 6 — SECTION I: SUMMARY &amp; BALANCE DUE (LINES 01–04)</td></tr>
+    <tr>
+      <th class="sec-i-th" style="width:54px;text-align:center;">Line</th>
+      <th class="sec-i-th">Tax Type</th>
+      <th class="sec-i-th num" style="width:120px;">(a) Net Payable</th>
+      <th class="sec-i-th num" style="width:120px;">(b) Est. S04A Paid</th>
+      <th class="sec-i-th num" style="width:120px;">(c) Balance Due</th>
+    </tr>
+    ${secIRows.map(([line, label, r]) => `
+    <tr>
+      <td class="line-col">${escHtml(line)}</td>
+      <td class="label-col">${escHtml(label)}</td>
+      <td class="value-col">${escHtml(fJMD(r.payable))}</td>
+      <td class="value-col">${escHtml(fJMD(r.estimatedPaid))}</td>
+      <td class="value-col"><strong>${escHtml(fJMD(r.balanceDue))}</strong></td>
+    </tr>`).join('')}
+    <tr class="total-row">
+      <td class="line-col">TOT</td>
+      <td class="label-col">TOTAL S04 LIABILITY &amp; BALANCE DUE</td>
+      <td class="value-col">${escHtml(fJMD(d.sectionI.totalPayable))}</td>
+      <td class="value-col">${escHtml(fJMD(d.sectionI.totalEstimatedPaid))}</td>
+      <td class="value-col">${escHtml(fJMD(d.sectionI.totalBalanceDue))}</td>
+    </tr>
   </table>
 
   <!-- Notes -->
@@ -4985,7 +5360,7 @@ function buildPrintHTML(report, profile = {}) {
   </div>
 
   <!-- Signature block -->
-  <div class="sig-block" style="margin-top:24px;">
+  <div class="sig-block">
     <div>
       <div class="sig-field"></div>
       <div class="sig-label">Taxpayer Signature</div>

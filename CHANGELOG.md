@@ -4,6 +4,28 @@ All notable changes to MiTax are documented here.
 
 ---
 
+## [1.5.0] — 2026-12-16
+
+### Added
+- **Live Jamaica TAJ Form S04 (2021–2027) portal alignment (`src/tax/s04.js`, `src/tax/classify.js`, `src/filings.js`, `main.js`, `renderer/index.html`, `renderer/app.js`, `renderer/styles.css`).**
+  - **2021–2027 `TAX_PARAMS`:** Added historical 2021 and 2022 parameters (weighted NIS ceilings `$2,625,000` → `$157,500` and `$4,500,000` → `$270,000`; year-accurate Section B Total Line 49/50 and Section F Net Line 30/31; Solar PV Credit availability gated to 2023+), updated 2025 personal threshold to live TAJ Section F Line 03 (`$1,774,554`), and added year-specific `edTaxMinWage`, `lossGrossSalesLimit` (`$10M` 2021–2024 / `$13.75M` 2025 / `$15M` 2026+), and `nisMinContribution` (`$13,000`).
+  - **Schedule 1 Page 1 Expense Lines (Lines 8–37):** Exported all 30 verbatim TAJ Schedule 1 lines (`SCHEDULE1_EXPENSE_LINES`) with automatic word-boundary mapping (`mapExpenseToSchedule1Line`), optional per-category Schedule 1 line override in the Category Mapping UI, and full `report.schedule1` aggregation.
+  - **Section D Deductions & Section F Tax Credits:** Added optional inputs and calculations for Capital Allowances (Sec D Line 1), Covenanted Donations (Line 2), Approved Retirement Scheme (Line 6, automatically gated on P24 pension = $0), Other Donations (Line 7), Non-Refundable Credits (Contractor's Levy, Residential Solar PV Credit 2023+, Other Non-Refundable), and Refundable Credits (Interest Tax Withheld, 3% Specified Services, Other Refundable).
+  - **Section I Summary & S04A Auto-Credit:** Added `getS04APaidForYear(year)` to sum encrypted S04A quarterly payments from filing history into Section I Column (b), with a manual override input (`tax-s04a-paid`).
+  - **Step 1 Taxpayer Profile & 6-Step TAJ Filing Guide / PDF Export:** Added NIS Number, Contact Number, Start Date of Trade, and "Within first 6 years of trading?" fields to Taxpayer Profile, and rebuilt both the on-screen TAJ Filing Guide and printable PDF export to mirror TAJ's 6 wizard steps with year-accurate line numbers and per-line Copy buttons.
+
+### Changed
+- **Jamaica S04 statutory levy & loss-relief rules (`src/tax/s04.js`).**
+  - Excluded investment income from NIS (6%), NHT (3%), and Education Tax (2.25%) while retaining it in Section B Total Income and Section F Income Tax.
+  - Enforced the `$13,000` annual NIS minimum contribution floor (Schedule B) for positive self-employed trade profit.
+  - Updated Education Tax (Section G) to assess on post-loss self-employed statutory income (Section D Line 9) and apply the Section G Note 3 minimum-wage exemption (`$0` below `edTaxMinWage`).
+  - Updated Section E Line 4 loss relief to allow 100% loss claims when within the first 6 years of trading or when gross business receipts are below the year's `lossGrossSalesLimit` (otherwise capped at 50%).
+
+### Fixed
+- **UNFCU dormant zero-activity statements (`src/parsers/unfcu.js`).** Positively recognized UNFCU account sections carrying `"No activity this statement period"` or `"0 Credit(s) This Period"` + `"0 Debit(s) This Period"` and marked them `emptyPeriod: true`, preventing valid zero-activity statements from being misreported as unsupported or scanned-image PDFs.
+
+---
+
 ## [1.4.0] — 2026-12-15
 
 ### Added

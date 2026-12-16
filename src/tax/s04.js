@@ -9,29 +9,79 @@
  */
 
 const { getTransactions, getTransactionYearSummary, getCategories, resolveTxAmount } = require('../lunchmoney');
-const { buildClassifier } = require('./classify');
+const { buildClassifier, mapExpenseToSchedule1Line, SCHEDULE1_EXPENSE_LINES } = require('./classify');
 
 // ─── Tax Rates & Thresholds ─────────────────────────────────────────────────
 //
-// Sources cross-referenced: TAJ Technical Advisory 042025/01, KPMG 2025/2026
-// budget summary, JIS threshold announcements, PwC Jamaica tax summaries,
-// MLSS NIS rate sheets. NIS ceiling history: $1.5M through 2020, $3M in 2021,
-// $5M from April 2022 onward (MLSS, PwC).
+// Sources cross-referenced: live Jamaica TAJ Form S04 (2021–2027), TAJ
+// Technical Advisories, MOFPS budget summaries, JIS threshold announcements,
+// PwC Jamaica tax summaries, MLSS NIS rate sheets. NIS ceiling history:
+// $1.5M through Mar 2021, $3M Apr 2021–Mar 2022 (2021 weighted $2.625M),
+// $5M from Apr 2022 onward (2022 weighted $4.5M).
 
 const TAX_PARAMS = {
+  2021: {
+    personalThreshold: 1500096,
+    nisRateSelfEmployed: 0.06,
+    nisRateEmployee: 0.03,
+    nisMaxIncome: 2625000,         // weighted 3mo $1.5M + 9mo $3M -> 6% = $157,500
+    nisMinContribution: 13000,
+    nhtRateSelfEmployed: 0.03,
+    nhtRateEmployee: 0.02,
+    edTaxRate: 0.0225,
+    edTaxMinWage: 364000,
+    incomeTaxRate1: 0.25,
+    incomeTaxRate2: 0.30,
+    incomeTaxBand1Max: 6000000,
+    lossGrossSalesLimit: 10000000,
+    fsThreshold: 10000000,
+    hasSolarCredit: false,
+    sectionBTotalLine: 49,
+    sectionFNetLine: 30,
+    source: 'https://mytaxes.ads.taj.gov.jm/',
+    verifiedAt: '2026-12-16',
+  },
+  2022: {
+    personalThreshold: 1500096,
+    nisRateSelfEmployed: 0.06,
+    nisRateEmployee: 0.03,
+    nisMaxIncome: 4500000,         // weighted 3mo $3M + 9mo $5M -> 6% = $270,000
+    nisMinContribution: 13000,
+    nhtRateSelfEmployed: 0.03,
+    nhtRateEmployee: 0.02,
+    edTaxRate: 0.0225,
+    edTaxMinWage: 442000,
+    incomeTaxRate1: 0.25,
+    incomeTaxRate2: 0.30,
+    incomeTaxBand1Max: 6000000,
+    lossGrossSalesLimit: 10000000,
+    fsThreshold: 10000000,
+    hasSolarCredit: false,
+    sectionBTotalLine: 50,
+    sectionFNetLine: 30,
+    source: 'https://mytaxes.ads.taj.gov.jm/',
+    verifiedAt: '2026-12-16',
+  },
   2023: {
     personalThreshold: 1500096,
     nisRateSelfEmployed: 0.06,
     nisRateEmployee: 0.03,
     nisMaxIncome: 5000000,         // $5M since April 2022
+    nisMinContribution: 13000,
     nhtRateSelfEmployed: 0.03,
     nhtRateEmployee: 0.02,
     edTaxRate: 0.0225,
+    edTaxMinWage: 588000,
     incomeTaxRate1: 0.25,
     incomeTaxRate2: 0.30,
     incomeTaxBand1Max: 6000000,
-    source: 'https://taxsummaries.pwc.com/jamaica/individual/taxes-on-personal-income',
-    verifiedAt: '2026-04-14',
+    lossGrossSalesLimit: 10000000,
+    fsThreshold: 10000000,
+    hasSolarCredit: true,
+    sectionBTotalLine: 50,
+    sectionFNetLine: 31,
+    source: 'https://mytaxes.ads.taj.gov.jm/',
+    verifiedAt: '2026-12-16',
   },
   2024: {
     // Threshold bumped from $1,500,096 to $1,700,088 effective Apr 1, 2024.
@@ -41,32 +91,45 @@ const TAX_PARAMS = {
     nisRateSelfEmployed: 0.06,
     nisRateEmployee: 0.03,
     nisMaxIncome: 5000000,
+    nisMinContribution: 13000,
     nhtRateSelfEmployed: 0.03,
     nhtRateEmployee: 0.02,
     edTaxRate: 0.0225,
+    edTaxMinWage: 736000,
     incomeTaxRate1: 0.25,
     incomeTaxRate2: 0.30,
     incomeTaxBand1Max: 6000000,
-    source: 'https://www.dawgen.global/understanding-the-new-changes-to-payroll-taxes-in-jamaica-a-closer-look-at-the-increased-income-tax-threshold-and-exemptions/',
-    verifiedAt: '2026-07-08',
+    lossGrossSalesLimit: 10000000,
+    fsThreshold: 10000000,
+    hasSolarCredit: true,
+    sectionBTotalLine: 50,
+    sectionFNetLine: 31,
+    source: 'https://mytaxes.ads.taj.gov.jm/',
+    verifiedAt: '2026-12-16',
   },
   2025: {
     // First tranche of the 2025/2026 budget's 3-step rise to $2M: $1,700,088
-    // to $1,799,376 effective Apr 1, 2025. TAJ's weighted full-year-effective
-    // value for tax-year 2025 returns is $1,774,470 (published figure — not
-    // the naive 3/12 + 9/12 weighting, which gives 1,774,554).
-    personalThreshold: 1774470,
+    // to $1,799,376 effective Apr 1, 2025. Live TAJ S04 Section F Line 03
+    // applies $1,774,554 for tax-year 2025 returns.
+    personalThreshold: 1774554,
     nisRateSelfEmployed: 0.06,
     nisRateEmployee: 0.03,
     nisMaxIncome: 5000000,
+    nisMinContribution: 13000,
     nhtRateSelfEmployed: 0.03,
     nhtRateEmployee: 0.02,
     edTaxRate: 0.0225,
+    edTaxMinWage: 811000,
     incomeTaxRate1: 0.25,
     incomeTaxRate2: 0.30,
     incomeTaxBand1Max: 6000000,
-    source: 'https://jis.gov.jm/taj-develops-technical-advisory-for-revised-income-tax-threshold-and-pension-exemptions/',
-    verifiedAt: '2026-07-08',
+    lossGrossSalesLimit: 13750000,
+    fsThreshold: 13750000,
+    hasSolarCredit: true,
+    sectionBTotalLine: 50,
+    sectionFNetLine: 31,
+    source: 'https://mytaxes.ads.taj.gov.jm/',
+    verifiedAt: '2026-12-16',
   },
   2026: {
     // Threshold bumped from $1,799,376 to $1,902,360 effective Apr 1, 2026.
@@ -76,14 +139,21 @@ const TAX_PARAMS = {
     nisRateSelfEmployed: 0.06,
     nisRateEmployee: 0.03,
     nisMaxIncome: 5000000,
+    nisMinContribution: 13000,
     nhtRateSelfEmployed: 0.03,
     nhtRateEmployee: 0.02,
     edTaxRate: 0.0225,
+    edTaxMinWage: 858000,
     incomeTaxRate1: 0.25,
     incomeTaxRate2: 0.30,
     incomeTaxBand1Max: 6000000,
-    source: 'https://jamaica-gleaner.com/article/news/20260413/new-income-tax-threshold-effect-employers-reminded-make-adjustment',
-    verifiedAt: '2026-04-14',
+    lossGrossSalesLimit: 15000000,
+    fsThreshold: 15000000,
+    hasSolarCredit: true,
+    sectionBTotalLine: 50,
+    sectionFNetLine: 31,
+    source: 'https://mytaxes.ads.taj.gov.jm/',
+    verifiedAt: '2026-12-16',
   },
   2027: {
     // Scheduled Apr 1, 2027 increase from $1,902,360 to $2,003,496 (final tranche
@@ -94,27 +164,33 @@ const TAX_PARAMS = {
     nisRateSelfEmployed: 0.06,
     nisRateEmployee: 0.03,
     nisMaxIncome: 5000000,
+    nisMinContribution: 13000,
     nhtRateSelfEmployed: 0.03,
     nhtRateEmployee: 0.02,
     edTaxRate: 0.0225,
+    edTaxMinWage: 858000,
     incomeTaxRate1: 0.25,
     incomeTaxRate2: 0.30,
     incomeTaxBand1Max: 6000000,
+    lossGrossSalesLimit: 15000000,
+    fsThreshold: 15000000,
+    hasSolarCredit: true,
+    sectionBTotalLine: 50,
+    sectionFNetLine: 31,
     provisional: true,
     source: 'https://www.mof.gov.jm',
-    verifiedAt: '2026-12-15',
+    verifiedAt: '2026-12-16',
   },
 };
 
 // ─── Loss relief (individuals) ──────────────────────────────────────────────
-// Per the S04 form instructions (Lines 41/54) under the Fiscal Incentives
-// (Miscellaneous Provisions) Act 2013 rules: losses brought forward from prior
-// years are claimable IN FULL when gross sales/receipts (S04 Line 11) are
-// below $3,000,000; otherwise the claim is capped at 50% of the year's net
-// profit before loss relief. The unused balance carries forward indefinitely.
-// The user enters their OFFICIAL brought-forward figure (from prior S04
-// filings / TAJ records) — MiTax does not derive it.
-const LOSS_CLAIM_GROSS_SALES_LIMIT = 3000000;
+// Per TAJ Form S04 Section E Line 4: losses brought forward from prior years
+// are claimable IN FULL when the taxpayer is within their first 6 years of
+// trading OR gross sales/receipts (Section B Line 01) are below the year's
+// statutory limit (params.lossGrossSalesLimit: $10M 2021–2024, $13.75M 2025,
+// $15M 2026+); otherwise the claim is capped at 50% of statutory income before
+// loss relief. Exported constant retained for legacy references (2025 value).
+const LOSS_CLAIM_GROSS_SALES_LIMIT = 13750000;
 
 /**
  * Return the tax parameters for a given year, plus a flag indicating whether
@@ -179,7 +255,7 @@ function taxParamsStatus(todayStr) {
 
 // ─── Main generator ─────────────────────────────────────────────────────────
 
-async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings = {}, p24Totals = null, transactions = null, categories = null }) {
+async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings = {}, p24Totals = null, transactions = null, categories = null, s04aPaid = 0 }) {
   const { params, fallback } = getTaxParams(year);
 
   let allTransactions = Array.isArray(transactions) ? transactions : [];
@@ -245,6 +321,7 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
   };
 
   const expenses = { total: 0, breakdown: {} };
+  const expenseCategoryMapping = {};
 
   // Track how many transactions used converted vs original amounts
   let convertedCount = 0;
@@ -296,6 +373,9 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
 
     // 'expense': debits accumulate as deductible expenses; credits are
     // REFUNDS of expenses and net against the category — they are NOT income.
+    if (tx.category_id != null && userCategoryMappings[String(tx.category_id)]) {
+      expenseCategoryMapping[categoryLabel] = userCategoryMappings[String(tx.category_id)];
+    }
     if (amount < 0) {
       expenses.breakdown[categoryLabel] = (expenses.breakdown[categoryLabel] || 0) + Math.abs(amount);
     } else {
@@ -326,6 +406,40 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
   if (manualData.investmentIncome) income.investment += manualData.investmentIncome;
   if (manualData.rentalIncome) income.rental += manualData.rentalIncome;
   if (manualData.additionalExpenses) expenses.total += manualData.additionalExpenses;
+
+  // ─── Schedule 1 Page 1 Breakdown (Lines 8–37) ────────────────────────────
+  const schedule1ByLine = new Map(
+    SCHEDULE1_EXPENSE_LINES.map(({ line, label }) => [line, { line, label, amountCents: 0, categories: [] }])
+  );
+  for (const [categoryLabel, rawAmount] of Object.entries(expenses.breakdown)) {
+    const amtCents = toCents(rawAmount);
+    if (amtCents <= 0) continue;
+    const lineNum = mapExpenseToSchedule1Line(categoryLabel, expenseCategoryMapping[categoryLabel]);
+    const entry = schedule1ByLine.get(lineNum) || schedule1ByLine.get(37);
+    entry.amountCents += amtCents;
+    entry.categories.push({ category: categoryLabel, amount: fromCents(amtCents) });
+  }
+  if (manualData.additionalExpenses && toCents(manualData.additionalExpenses) > 0) {
+    const addCents = toCents(manualData.additionalExpenses);
+    const otherEntry = schedule1ByLine.get(37);
+    otherEntry.amountCents += addCents;
+    otherEntry.categories.push({ category: 'Additional Expenses (Manual)', amount: fromCents(addCents) });
+  }
+  const schedule1AllLines = [...schedule1ByLine.values()].map(({ line, label, amountCents, categories: cats }) => ({
+    line,
+    label,
+    amount: fromCents(amountCents),
+    categories: cats,
+  }));
+  const schedule1PopulatedLines = schedule1AllLines.filter(l => l.amount > 0);
+  const schedule1TotalCents = [...schedule1ByLine.values()].reduce((s, l) => s + l.amountCents, 0);
+  const schedule1 = {
+    lines:         schedule1PopulatedLines,
+    allLines:      schedule1AllLines,
+    tradingTotal:  fromCents(schedule1TotalCents),
+    rentalTotal:   0,
+    totalExpenses: fromCents(schedule1TotalCents),
+  };
 
   // ─── P24 Employment Income ───────────────────────────────────────────────
 
@@ -359,66 +473,147 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
   // ─── S04 Calculations ────────────────────────────────────────────────────
   // All tax math below is in integer cents (converted back to JMD at the end).
 
-  const seGrossCents   = toCents(seGrossIncome);
-  const p24GrossCents  = toCents(p24.grossEmoluments);
-  const grossCents     = seGrossCents + p24GrossCents;
-  const actualExpenses = expenses.total;
-  const seExpCents     = toCents(actualExpenses);
+  const seGrossCents       = toCents(seGrossIncome);
+  const investmentCents    = toCents(income.investment);
+  const seTradeGrossCents  = Math.max(0, seGrossCents - investmentCents);
+  const p24GrossCents      = toCents(p24.grossEmoluments);
+  const grossCents         = seGrossCents + p24GrossCents;
+  const actualExpenses     = expenses.total;
+  const seExpCents         = toCents(actualExpenses);
 
   // Jamaica TAJ S04 uses actual allowable business expenses only (ITA s. 13) —
   // there is no statutory 20% standard deduction.
-  const seNetBeforeNisCents  = Math.max(0, seGrossCents - seExpCents);
-  const currentYearLossCents = Math.max(0, seExpCents - seGrossCents);
+  // Investment income is included in Section B total income and Section F Income
+  // Tax, but excluded from NIS (6%), NHT (3%), and Education Tax (2.25%) bases.
+  const seNetBeforeNisCents      = Math.max(0, seGrossCents - seExpCents);
+  const seTradeNetBeforeNisCents = Math.max(0, seTradeGrossCents - seExpCents);
+  const currentYearLossCents     = Math.max(0, seExpCents - seGrossCents);
 
-  // ── NIS (shared JMD 5M annual insurable ceiling) ─────────────────────────
-  // P24 employment (3% employee + 3% employer) consumes the $5M ceiling first.
-  // Self-employed income is assessed at 6% on net SE profit up to remaining
-  // headroom. If overlapping employers over-withheld employee NIS (> $150k),
-  // excess is NOT credited against S04 Income Tax — surface for MLSS/TAJ refund.
+  // ── NIS (Schedule B: shared annual insurable ceiling + $13,000 floor) ────
+  // P24 employment (3% employee + 3% employer) consumes the ceiling first.
+  // Self-employed trade income (excluding investment income) is assessed at 6%
+  // up to remaining headroom. When seTradeNetBeforeNisCents > 0, enforce the
+  // Schedule B minimum floor (params.nisMinContribution = $13,000) across total
+  // NIS, capped at the remaining ceiling.
   const nisMaxCents              = toCents(params.nisMaxIncome);
   const maxEmpNisCents           = Math.round(nisMaxCents * params.nisRateEmployee);
   const p24NisCents              = toCents(p24.nisDeducted);
   const effectiveP24NisCents     = Math.min(p24NisCents, maxEmpNisCents);
   const p24NisOverpaymentCents   = Math.max(0, p24NisCents - maxEmpNisCents);
   const remainingNisCeilingCents = Math.max(0, nisMaxCents - p24GrossCents);
-  const seNisableCents           = Math.min(seNetBeforeNisCents, remainingNisCeilingCents);
-  const seNisCents               = Math.round(seNisableCents * params.nisRateSelfEmployed);
+  const seNisableCents           = Math.min(seTradeNetBeforeNisCents, remainingNisCeilingCents);
+  const maxRemainingSeNisCents   = Math.round(remainingNisCeilingCents * params.nisRateSelfEmployed);
+  let seNisCents                 = Math.round(seNisableCents * params.nisRateSelfEmployed);
+  const minFloorCents            = toCents(params.nisMinContribution || 0);
+  let nisFloorApplied            = false;
+  if (seTradeNetBeforeNisCents > 0 && minFloorCents > 0) {
+    const minSeNisCents = Math.min(
+      Math.max(0, minFloorCents - effectiveP24NisCents),
+      maxRemainingSeNisCents
+    );
+    if (seNisCents < minSeNisCents) {
+      seNisCents = minSeNisCents;
+      nisFloorApplied = true;
+    }
+  }
 
-  // ── NHT (self-employed only — P24 emoluments excluded) ───────────────────
-  // 3% of net SE profit, no ceiling, NOT deductible for Income Tax.
-  const seNhtCents = Math.round(seNetBeforeNisCents * params.nhtRateSelfEmployed);
+  // ── NHT (Schedule A: self-employed trade profit only — investment & P24 excluded)
+  // 3% of net SE trade profit, no ceiling, NOT deductible for Income Tax.
+  const seNhtCents = Math.round(seTradeNetBeforeNisCents * params.nhtRateSelfEmployed);
 
-  // ── SE Statutory Income & Education Tax ──────────────────────────────────
-  // Full 6% SE NIS is deductible in arriving at SE Statutory Income.
-  // Education Tax (2.25%) is levied on post-NIS SE Statutory Income (pre-loss).
-  const seStatutoryPreLossCents = Math.max(0, seNetBeforeNisCents - seNisCents);
-  const seEdTaxCents            = Math.round(seStatutoryPreLossCents * params.edTaxRate);
+  // ── Section D Deductions & Section E Loss Relief ─────────────────────────
+  // Deduct in Section D order:
+  //   Line 1: Capital Allowances
+  //   Line 2: Covenanted Donations
+  //   Line 4: SE NIS (full 6% deductible)
+  //   Line 5 / Section E Line 4: Available Losses
+  //   Line 6: Approved Retirement Scheme (only when p24.pensionDeducted === 0)
+  //   Line 7: Other Donations
+  //   Line 9: Statutory Income
+  const capitalAllowancesCents         = Math.max(0, toCents(manualData.capitalAllowances || 0));
+  const covenantedDonationsCents       = Math.max(0, toCents(manualData.covenantedDonations || 0));
+  const approvedRetirementRawCents     = Math.max(0, toCents(manualData.approvedRetirementScheme || 0));
+  const approvedRetirementAppliedCents = p24.pensionDeducted === 0 ? approvedRetirementRawCents : 0;
+  const otherDonationsCents            = Math.max(0, toCents(manualData.otherDonations || 0));
 
-  // ── Loss relief (ITA / FIA 2013) ─────────────────────────────────────────
-  const lossBfCents = Math.max(0, toCents(manualData.lossesBroughtForward || 0));
-  // The $3M full-claim test is on gross sales/receipts of the trade (S04 Line 11).
-  const lossCapApplies = toCents(income.business) >= toCents(LOSS_CLAIM_GROSS_SALES_LIMIT);
+  const seAfterD1D2Cents        = Math.max(0, seNetBeforeNisCents - capitalAllowancesCents - covenantedDonationsCents);
+  const seStatutoryPreLossCents = Math.max(0, seAfterD1D2Cents - seNisCents);
+
+  // ── Loss relief (Section E Line 4) ───────────────────────────────────────
+  const lossBfCents         = Math.max(0, toCents(manualData.lossesBroughtForward || 0));
+  const lossGrossSalesLimit = params.lossGrossSalesLimit || LOSS_CLAIM_GROSS_SALES_LIMIT;
+  const withinFirst6Years   = manualData.withinFirst6Years === true;
+  // Full 100% claim if within first 6 years OR gross business sales < year's limit; else 50% cap.
+  const lossCapApplies = !withinFirst6Years && toCents(income.business) >= toCents(lossGrossSalesLimit);
   const lossAppliedCents = lossCapApplies
     ? Math.min(lossBfCents, Math.round(seStatutoryPreLossCents * 0.5))
     : Math.min(lossBfCents, seStatutoryPreLossCents);
-  const seStatutoryAfterLossCents = seStatutoryPreLossCents - lossAppliedCents;
-  const lossCarriedForwardCents   = lossBfCents - lossAppliedCents + currentYearLossCents;
+  const seAfterLossBeforeD6D7Cents = seStatutoryPreLossCents - lossAppliedCents;
+  const seStatutoryAfterLossCents  = Math.max(0, seAfterLossBeforeD6D7Cents - approvedRetirementAppliedCents - otherDonationsCents);
+  const lossCarriedForwardCents    = lossBfCents - lossAppliedCents + currentYearLossCents;
 
-  // ── P24 Statutory Income & Combined Income Tax ───────────────────────────
+  // ── Section G: Education Tax ─────────────────────────────────────────────
+  // 2.25% on post-loss SE statutory income excluding investment income.
+  // Section G Note 3: exempt ($0) if assessable earnings < params.edTaxMinWage.
+  const seTradeAfterD1D2Cents     = Math.max(0, seTradeNetBeforeNisCents - capitalAllowancesCents - covenantedDonationsCents);
+  const seTradePreLossCents       = Math.max(0, seTradeAfterD1D2Cents - seNisCents);
+  const seTradeAfterLossCents     = Math.max(0, seTradePreLossCents - lossAppliedCents);
+  const edTaxAssessableCents      = Math.max(0, seTradeAfterLossCents - approvedRetirementAppliedCents - otherDonationsCents);
+  const edTaxMinWageCents         = toCents(params.edTaxMinWage || 0);
+  const edTaxMinWageExempt        = edTaxAssessableCents < edTaxMinWageCents;
+  const seEdTaxCents              = edTaxMinWageExempt ? 0 : Math.round(edTaxAssessableCents * params.edTaxRate);
+
+  // ── P24 Statutory Income & Section F Combined Income Tax ─────────────────
   const p24PensionCents                 = Math.max(0, toCents(p24.pensionDeducted));
   const p24StatutoryCents               = Math.max(0, p24GrossCents - effectiveP24NisCents - p24PensionCents);
   const combinedStatutoryPreLossCents   = p24StatutoryCents + seStatutoryPreLossCents;
-  const combinedStatutoryAfterLossCents = p24StatutoryCents + seStatutoryAfterLossCents;
+  const combinedStatutoryAfterLossCents = Math.max(
+    0,
+    p24StatutoryCents + seAfterLossBeforeD6D7Cents - approvedRetirementAppliedCents - otherDonationsCents
+  );
 
   // Single annual personal threshold across combined statutory income; 30%
   // bracket triggers at JMD 6,000,000 of STATUTORY INCOME (not chargeable).
-  const chargeableCents          = Math.max(0, combinedStatutoryAfterLossCents - toCents(params.personalThreshold));
+  const thresholdCents           = toCents(params.personalThreshold);
+  const band1CeilingCents        = toCents(params.incomeTaxBand1Max);
+  const chargeableCents          = Math.max(0, combinedStatutoryAfterLossCents - thresholdCents);
+  const band1IncomeCents         = combinedStatutoryAfterLossCents > thresholdCents
+    ? Math.max(0, Math.min(combinedStatutoryAfterLossCents, band1CeilingCents) - thresholdCents)
+    : 0;
+  const band2IncomeCents         = combinedStatutoryAfterLossCents > Math.max(band1CeilingCents, thresholdCents)
+    ? Math.max(0, combinedStatutoryAfterLossCents - Math.max(band1CeilingCents, thresholdCents))
+    : 0;
+  const band1TaxCents            = Math.round(band1IncomeCents * params.incomeTaxRate1);
+  const band2TaxCents            = Math.round(band2IncomeCents * params.incomeTaxRate2);
   const totalIncomeTaxCents      = incomeTaxCents(combinedStatutoryAfterLossCents, params);
-  const p24PayeCents             = toCents(p24.payeDeducted);
-  const additionalIncomeTaxCents = Math.max(0, totalIncomeTaxCents - p24PayeCents);
-  const incomeTaxRefundableCents = Math.max(0, p24PayeCents - totalIncomeTaxCents);
 
+  // Section F Non-Refundable Credits (reduce tax, floored at 0)
+  const contractorsLevyCents       = Math.max(0, toCents(manualData.contractorsLevy || 0));
+  const solarPvCreditRawCents      = Math.max(0, toCents(manualData.solarPvCredit || 0));
+  const solarPvCreditCents         = params.hasSolarCredit ? solarPvCreditRawCents : 0;
+  const otherNonRefundableCents    = Math.max(0, toCents(manualData.otherNonRefundableCredits || 0));
+  const totalNonRefundableCents    = contractorsLevyCents + solarPvCreditCents + otherNonRefundableCents;
+  const taxAfterNonRefundableCents = Math.max(0, totalIncomeTaxCents - totalNonRefundableCents);
+
+  // Section F Refundable Credits (can generate a refund)
+  const p24PayeCents               = toCents(p24.payeDeducted);
+  const manualPayeCents            = Math.max(0, toCents(manualData.payeDeducted || 0));
+  const payeCreditCents            = p24PayeCents + manualPayeCents;
+  const interestWhtCents           = Math.max(0, toCents(manualData.interestTaxWithheld || 0));
+  const specifiedServices3PctCents = Math.max(0, toCents(manualData.specifiedServices3Pct || 0));
+  const otherRefundableCents       = Math.max(0, toCents(manualData.otherRefundableCredits || 0));
+  const totalRefundableCents       = payeCreditCents + interestWhtCents + specifiedServices3PctCents + otherRefundableCents;
+
+  const additionalIncomeTaxCents = Math.max(0, taxAfterNonRefundableCents - totalRefundableCents);
+  const incomeTaxRefundableCents = Math.max(0, totalRefundableCents - taxAfterNonRefundableCents);
+
+  // ── Section I Summary & S04A Estimated Tax Paid ──────────────────────────
   const totalTaxPayableCents     = additionalIncomeTaxCents + seNisCents + seNhtCents + seEdTaxCents;
+  const s04aAutoPaidCents        = Math.max(0, toCents(s04aPaid || 0));
+  const manualEstimatedPaidCents = Math.max(0, toCents(manualData.estimatedTaxPaid || 0));
+  const totalEstimatedPaidCents  = manualEstimatedPaidCents > 0 ? manualEstimatedPaidCents : s04aAutoPaidCents;
+  const totalBalanceDueCents     = totalTaxPayableCents - totalEstimatedPaidCents;
+
   const p24TotalWithheldCents    = toCents(p24.totalWithheld);
   const netIncomeAfterTaxCents   = grossCents - totalTaxPayableCents - p24TotalWithheldCents + incomeTaxRefundableCents;
 
@@ -506,9 +701,87 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
       lossesBroughtForward: fromCents(lossBfCents),
       lossApplied:          fromCents(lossAppliedCents),
       capApplied:           lossCapApplies,
+      grossSalesLimit:      lossGrossSalesLimit,
+      withinFirst6Years,
       currentYearLoss:      fromCents(currentYearLossCents),
       lossCarriedForward:   fromCents(lossCarriedForwardCents),
     } : null,
+
+    // Schedule 1 Page 1 Expense Breakdown (Lines 8–37)
+    schedule1,
+
+    // Section D: Statutory Income Deductions
+    sectionD: {
+      capitalAllowances:         fromCents(capitalAllowancesCents),
+      covenantedDonations:       fromCents(covenantedDonationsCents),
+      seNis:                     nisContribution,
+      availableLosses:           fromCents(lossAppliedCents),
+      approvedRetirementScheme:  fromCents(approvedRetirementAppliedCents),
+      approvedRetirementIgnored: p24.pensionDeducted > 0 && approvedRetirementRawCents > 0,
+      otherDonations:            fromCents(otherDonationsCents),
+      statutoryIncome:           statutoryIncomeAfterLoss,
+    },
+
+    // Section F: Income Tax & Credits
+    sectionF: {
+      statutoryIncome:           statutoryIncomeAfterLoss,
+      personalThreshold:         roundJMD(params.personalThreshold),
+      chargeableIncome,
+      band1Income:               fromCents(band1IncomeCents),
+      band1Tax:                  fromCents(band1TaxCents),
+      band2Income:               fromCents(band2IncomeCents),
+      band2Tax:                  fromCents(band2TaxCents),
+      totalTaxBeforeCredits:     totalIncomeTaxLiability,
+      contractorsLevy:           fromCents(contractorsLevyCents),
+      otherNonRefundableCredits: fromCents(otherNonRefundableCents),
+      solarPvCredit:             fromCents(solarPvCreditCents),
+      totalNonRefundableCredits: fromCents(totalNonRefundableCents),
+      taxAfterNonRefundable:     fromCents(taxAfterNonRefundableCents),
+      payeDeducted:              fromCents(payeCreditCents),
+      interestTaxWithheld:       fromCents(interestWhtCents),
+      specifiedServices3Pct:     fromCents(specifiedServices3PctCents),
+      otherRefundableCredits:    fromCents(otherRefundableCents),
+      totalRefundableCredits:    fromCents(totalRefundableCents),
+      netTaxPayable:             incomeTax,
+      netTaxRefundable:          incomeTaxRefundable,
+      netLineNumber:             params.sectionFNetLine || 31,
+    },
+
+    // Section G: Education Tax
+    sectionG: {
+      investmentExcluded: roundJMD(income.investment),
+      assessableEarnings: fromCents(edTaxAssessableCents),
+      minWageThreshold:   params.edTaxMinWage || 0,
+      minWageExempt:      edTaxMinWageExempt,
+      edTaxRate:          params.edTaxRate,
+      seEdTax:            edTaxContribution,
+      p24EdTax:           p24.edTaxDeducted,
+      netEdTax:           edTaxContribution,
+    },
+
+    // Schedule B: NIS Breakdown
+    scheduleB: {
+      seNisableIncome:     fromCents(seNisableCents),
+      nisRate:             params.nisRateSelfEmployed,
+      nisMaxIncome:        params.nisMaxIncome,
+      nisMinContribution:  params.nisMinContribution || 0,
+      nisFloorApplied,
+      remainingNisCeiling: fromCents(remainingNisCeilingCents),
+      seNis:               nisContribution,
+      effectiveP24Nis,
+    },
+
+    // Section I: Summary & Balance Due
+    sectionI: {
+      incomeTax,
+      educationTax:       edTaxContribution,
+      nis:                nisContribution,
+      nht:                nhtContribution,
+      totalPayable:       totalTaxPayable,
+      totalEstimatedPaid: fromCents(totalEstimatedPaidCents),
+      totalBalanceDue:    fromCents(totalBalanceDueCents),
+      s04aAutoPaid:       fromCents(s04aAutoPaidCents),
+    },
 
     // Part D: Self-Employed Contributions payable on S04
     contributions: {
@@ -592,9 +865,8 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
       `${convertedCount} transaction(s) used LunchMoney's converted primary-currency amount; ${unconvertedCount} used original amount (no conversion needed).`,
       ...(lossBfCents > 0 ? [
         lossCapApplies
-          ? `Loss relief: $${fromCents(lossAppliedCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} of your $${fromCents(lossBfCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} losses brought forward was claimed — capped at 50% of SE statutory income before loss relief because gross business receipts are $${LOSS_CLAIM_GROSS_SALES_LIMIT.toLocaleString()} or more (S04 loss-claim rule).`
-          : `Loss relief: $${fromCents(lossAppliedCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} of your $${fromCents(lossBfCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} losses brought forward was claimed in full (gross business receipts below $${LOSS_CLAIM_GROSS_SALES_LIMIT.toLocaleString()}, so the 50% cap does not apply).`,
-        `Loss relief reduces income tax only — self-employed NIS and NHT are charged on net self-employed profit, and Education Tax is computed on post-NIS self-employed statutory income BEFORE loss relief (conservative: prior-year loss deductibility against the Education Tax base is not clearly documented for individuals — confirm with TAJ or your accountant).`,
+          ? `Loss relief: $${fromCents(lossAppliedCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} of your $${fromCents(lossBfCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} losses brought forward was claimed — capped at 50% of SE statutory income before loss relief because gross business receipts are $${lossGrossSalesLimit.toLocaleString()} or more (S04 Section E Line 4 rule).`
+          : `Loss relief: $${fromCents(lossAppliedCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} of your $${fromCents(lossBfCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} losses brought forward was claimed in full (${withinFirst6Years ? 'within first 6 years of trading' : `gross business receipts below $${lossGrossSalesLimit.toLocaleString()}`}, so the 50% cap does not apply).`,
       ] : []),
       ...(currentYearLossCents > 0 ? [
         `⚠ This year shows a self-employed NET LOSS of $${fromCents(currentYearLossCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} (allowable expenses exceed self-employed gross income). Self-employed profit is floored at $0 and the loss adds to your losses available to carry forward.`,
@@ -605,10 +877,16 @@ async function generateS04({ year, apiKey, manualData = {}, userCategoryMappings
       ...(lossBfCents > 0 || currentYearLossCents > 0 ? [
         `Losses to carry forward to ${year + 1}: $${fromCents(lossCarriedForwardCents).toLocaleString('en-JM', { minimumFractionDigits: 2 })} — enter this as "Losses Brought Forward" next year, but confirm the official balance against your TAJ records before filing.`,
       ] : []),
+      ...(p24.pensionDeducted > 0 && approvedRetirementRawCents > 0 ? [
+        `Section D Line 6 (Approved Retirement Scheme): ignored because P24 employment pension ($${p24.pensionDeducted.toLocaleString('en-JM', { minimumFractionDigits: 2 })}) is already deducted.`,
+      ] : []),
+      ...(solarPvCreditRawCents > 0 && !params.hasSolarCredit ? [
+        `Section F Line 18 (Residential Solar PV Credit): not available for tax year ${year} (introduced in 2023).`,
+      ] : []),
       `Personal threshold applied: $${params.personalThreshold.toLocaleString()} JMD (25% up to $${params.incomeTaxBand1Max.toLocaleString()} statutory income; 30% above)`,
-      `NIS rate: ${params.nisRateSelfEmployed * 100}% self-employed (${params.nisRateEmployee * 100}% employee via P24; shared max insurable income: $${params.nisMaxIncome.toLocaleString()})`,
-      `NHT rate: ${params.nhtRateSelfEmployed * 100}% self-employed on net self-employed profit (P24 emoluments excluded)`,
-      `Education Tax rate: ${params.edTaxRate * 100}% on post-NIS self-employed statutory income`,
+      `NIS rate: ${params.nisRateSelfEmployed * 100}% self-employed (${params.nisRateEmployee * 100}% employee via P24; shared max insurable income: $${params.nisMaxIncome.toLocaleString()}; minimum annual contribution: $${(params.nisMinContribution || 13000).toLocaleString()}). Note: TAJ Schedule B Line 7 prints a static $157,500 cap label from the 2021 weighted ceiling while the statutory 6% cap on the $5,000,000 ceiling is $300,000.`,
+      `NHT rate: ${params.nhtRateSelfEmployed * 100}% self-employed on net self-employed trade profit (investment income and P24 emoluments excluded)`,
+      `Education Tax rate: ${params.edTaxRate * 100}% on post-loss self-employed statutory income excluding investment income (Section G Note 3 minimum-wage exemption: below $${(params.edTaxMinWage || 0).toLocaleString()} JMD)`,
       ...(params.source ? [`Tax parameters source: ${params.source} (verified ${params.verifiedAt || 'n/a'})`] : []),
       'DISCLAIMER: This report is for informational purposes only. Consult a qualified tax professional or TAJ for official filing.',
     ],

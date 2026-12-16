@@ -157,4 +157,104 @@ const S04_CATEGORY_PACK = [
   { name: 'Transfers',               excludeFromTotals: true, mapping: 'ignore', description: 'Account-to-account moves — never income or expense' },
 ];
 
-module.exports = { buildClassifier, matchIncomeType, matchDeductible, INCOME_KEYWORDS, DEDUCTIBLE_KEYWORDS, S04_CATEGORY_PACK };
+/**
+ * TAJ Form S04 Schedule 1 Page 1 Expense Lines (Lines 8–37 verbatim).
+ */
+const SCHEDULE1_EXPENSE_LINES = [
+  { line: 8,  label: 'Rent' },
+  { line: 9,  label: 'Salaries and Wages' },
+  { line: 10, label: "Employers' Statutory (NIS, NHT, Ed Tax, HEART)" },
+  { line: 11, label: 'Motor Vehicle Expenses' },
+  { line: 12, label: 'Bank Charges' },
+  { line: 13, label: 'Interest Paid' },
+  { line: 14, label: 'Utilities (Light, Water & Telephone)' },
+  { line: 15, label: 'Legal Fees' },
+  { line: 16, label: 'Accounting Fees' },
+  { line: 17, label: 'Professional Fees' },
+  { line: 18, label: 'Trade License Fee' },
+  { line: 19, label: 'Entertainment' },
+  { line: 20, label: 'Travelling' },
+  { line: 21, label: 'Staff Welfare' },
+  { line: 22, label: 'Transportation' },
+  { line: 23, label: 'Advertising' },
+  { line: 24, label: 'Commission' },
+  { line: 25, label: 'Depreciation' },
+  { line: 26, label: 'Bad Debts' },
+  { line: 27, label: 'Donations' },
+  { line: 28, label: 'Directors Fees' },
+  { line: 29, label: 'Security' },
+  { line: 30, label: 'Management Fees' },
+  { line: 31, label: 'General Insurance' },
+  { line: 32, label: 'Auditing Fees' },
+  { line: 33, label: 'Royal/Franchises/Licenses/Patent Fees' },
+  { line: 34, label: 'Repairs and Maintenance' },
+  { line: 35, label: 'Expenditure on Research and Development' },
+  { line: 36, label: 'Training Expenditure' },
+  { line: 37, label: 'Other Expenses' },
+];
+
+// Ordered word-boundary matchers for mapping a category name to a TAJ Schedule 1 line.
+// More specific phrases (e.g. "Car Maintenance" -> 11) appear before broader ones
+// ("Maintenance" -> 34).
+const SCHEDULE1_LINE_MATCHERS = [
+  { line: 8,  re: /\brent\b/i },
+  { line: 9,  re: /\b(?:salaries|salary|wages|payroll)\b/i },
+  { line: 10, re: /\b(?:employers?\s+statutory|heart)\b/i },
+  { line: 11, re: /\b(?:gas|auto|car\s+maintenance|motor\s+vehicle|fuel)\b/i },
+  { line: 12, re: /\b(?:bank\s+fees?|bank\s+charges?|service\s+charges?|fx)\b/i },
+  { line: 13, re: /\binterest\b/i },
+  { line: 14, re: /\b(?:utilities|utility|electricity|water|internet|phone|telephone)\b/i },
+  { line: 15, re: /\blegal\b/i },
+  { line: 16, re: /\baccounting\b/i },
+  { line: 17, re: /\b(?:professional\s+services?|professional\s+fees?)\b/i },
+  { line: 18, re: /\b(?:license|licence|permit)\b/i },
+  { line: 19, re: /\b(?:entertainment|restaurants?)\b/i },
+  { line: 20, re: /\b(?:travel|travelling|traveling|air|hotel)\b/i },
+  { line: 21, re: /\bstaff\s+welfare\b/i },
+  { line: 22, re: /\b(?:transportation|transport|rideshare|taxi|shipping|postage|courier)\b/i },
+  { line: 23, re: /\b(?:advertising|marketing)\b/i },
+  { line: 24, re: /\bcommission\b/i },
+  { line: 25, re: /\bdepreciation\b/i },
+  { line: 26, re: /\bbad\s+debts?\b/i },
+  { line: 27, re: /\bdonations?\b/i },
+  { line: 28, re: /\bdirectors?\s+fees?\b/i },
+  { line: 29, re: /\bsecurity\b/i },
+  { line: 30, re: /\bmanagement\s+fees?\b/i },
+  { line: 31, re: /\binsurance\b/i },
+  { line: 32, re: /\bauditing?\b/i },
+  { line: 33, re: /\b(?:software|subscriptions?|streaming|royalties|franchises?|patents?)\b/i },
+  { line: 34, re: /\b(?:repairs?|home\s+maintenance|maintenance)\b/i },
+  { line: 35, re: /\bresearch\s+and\s+development\b/i },
+  { line: 36, re: /\b(?:training|self[- ]improvement)\b/i },
+];
+
+/**
+ * Map a LunchMoney expense category name (and optional user mapping) to a
+ * TAJ Form S04 Schedule 1 Page 1 line number (8–37).
+ */
+function mapExpenseToSchedule1Line(categoryName, userMapping) {
+  if (userMapping && userMapping.schedule1Line != null && userMapping.schedule1Line !== '') {
+    const parsed = Number(userMapping.schedule1Line);
+    if (Number.isInteger(parsed) && parsed >= 8 && parsed <= 37) {
+      return parsed;
+    }
+  }
+  const text = String(categoryName || '');
+  if (text) {
+    for (const { line, re } of SCHEDULE1_LINE_MATCHERS) {
+      if (re.test(text)) return line;
+    }
+  }
+  return 37;
+}
+
+module.exports = {
+  buildClassifier,
+  matchIncomeType,
+  matchDeductible,
+  mapExpenseToSchedule1Line,
+  INCOME_KEYWORDS,
+  DEDUCTIBLE_KEYWORDS,
+  S04_CATEGORY_PACK,
+  SCHEDULE1_EXPENSE_LINES,
+};

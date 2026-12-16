@@ -248,7 +248,7 @@ tr:hover td { background: rgba(255,255,255,0.02); }
 .mapping-label { flex: 0 0 200px; font-size: 13px; }
 .mapping-select { flex: 1; min-width: 160px; }
 
-select, input[type="text"], input[type="number"], input[type="password"] {
+select, input[type="text"], input[type="number"], input[type="password"], input[type="date"] {
   background: var(--surface2);
   border: 1px solid var(--border);
   color: var(--text);
@@ -257,6 +257,7 @@ select, input[type="text"], input[type="number"], input[type="password"] {
   font-size: 13px;
   width: 100%;
 }
+input[type="date"] { color-scheme: dark; }
 select:focus, input:focus { outline: none; border-color: var(--accent); }
 
 label { display: block; font-size: 13px; color: var(--text-muted); margin-bottom: 5px; }
@@ -591,6 +592,52 @@ label { display: block; font-size: 13px; color: var(--text-muted); margin-bottom
 .cat-map-select.mapped { border-color: var(--accent); color: var(--accent); }
 .cat-map-select.mapped-expense { border-color: var(--accent2); color: var(--accent2); }
 .cat-map-select.mapped-ignore  { border-color: var(--warn);   color: var(--warn); }
+.cat-map-sched1-select {
+  background: var(--surface2); color: var(--text-muted); border: 1px solid var(--border);
+  border-radius: 5px; padding: 3px 6px; font-size: 11px; width: 100%; margin-top: 4px; cursor: pointer;
+}
+.cat-map-sched1-select:focus { outline: 1px solid var(--accent2); color: var(--text); }
+.cat-map-sched1-select.has-line { border-color: var(--accent2); color: var(--text); }
+
+/* ─── S04 Optional Deductions & Credits Collapsible ─────────────────────── */
+.tax-optional-details {
+  margin: 12px 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface2);
+  overflow: hidden;
+}
+.tax-optional-details > summary {
+  padding: 10px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+.tax-optional-details > summary::-webkit-details-marker { display: none; }
+.tax-optional-details > summary::before {
+  content: '▶';
+  display: inline-block;
+  margin-right: 8px;
+  font-size: 10px;
+  transition: transform 0.15s;
+}
+.tax-optional-details[open] > summary::before { transform: rotate(90deg); }
+.tax-optional-body {
+  padding: 12px 14px 4px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.tax-optional-group-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 4px 0 10px;
+}
 
 /* ─── Validate Modal: Duplicate row indicator ───────────────────────────── */
 tr.dupe-row td { background: rgba(210,153,34,0.08); }
@@ -675,6 +722,19 @@ tr.dupe-row:hover td { background: rgba(210,153,34,0.14); }
 }
 .field-map-copy:hover { border-color: var(--accent); color: var(--accent); }
 .field-map-copy.copied { border-color: var(--accent2); color: var(--accent2); }
+.field-map-subhead {
+  font-size: 11px; font-weight: 600; color: var(--text-muted);
+  margin: 10px 0 4px; padding-left: 2px;
+}
+.field-map-sec-i { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 4px; }
+.field-map-sec-i th {
+  font-size: 10px; font-weight: 600; color: var(--text-muted);
+  text-transform: uppercase; letter-spacing: 0.05em;
+  padding: 5px 8px; border-bottom: 1px solid var(--border);
+}
+.field-map-sec-i td { padding: 6px 8px; border-bottom: 1px solid rgba(48,54,61,0.4); }
+.field-map-sec-i tr.total-row td { font-weight: 700; border-top: 1px solid var(--border); }
+.field-map-sec-i td.num, .field-map-sec-i th.num { text-align: right; font-family: monospace; }
 
 /* ─── Account Summary View ──────────────────────────────────────────────── */
 .acct-monthly-table { width: 100%; border-collapse: collapse; font-size: 13px; }
