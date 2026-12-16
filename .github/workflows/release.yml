@@ -154,6 +154,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [release, build]
+    if: always() && needs.release.result == 'success' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Publish draft release
@@ -161,5 +162,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release edit "${{ needs.release.outputs.tag }}" --repo "${{ github.repository }}" --draft=false
+          gh release edit "${{ needs.release.outputs.tag }}" --repo "${{ github.repository }}" --draft=false --latest
           echo "Published release ${{ needs.release.outputs.tag }}."
