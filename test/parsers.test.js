@@ -660,3 +660,51 @@ test('txlist: looksLikeTxList recognizes the format for the import picker', () =
   assert.equal(txlist.looksLikeTxList('JN Bank\nRSV-002094352472\nOpening Balance'), false);
   assert.equal(txlist.looksLikeTxList(''), false);
 });
+
+// ─── UNFCU dormant period recognition ────────────────────────────────────────
+const unfcu = require('../src/parsers/unfcu');
+const { validateResult } = require('../src/parsers/index');
+
+test('UNFCU: dormant account section sets emptyPeriod=true and avoids unsupported-PDF warning', () => {
+  const dormantText = [
+    'Membership Share-20003449170',
+    'Account Summary',
+    '04/01/2024 Beginning Balance $25.00',
+    '0 Credit(s) This Period $0.00',
+    '0 Debit(s) This Period $0.00',
+    '04/30/2024 Ending Balance $25.00',
+    'Account Activity',
+    '04/01/2024 Beginning Balance $25.00',
+    'No activity this statement period',
+    '04/30/2024 Ending Balance $25.00',
+    'Statement Ending 04/30/2024',
+  ].join('\n');
+
+  const results = validateResult(unfcu.parse(dormantText));
+  assert.equal(results.length, 1);
+  assert.equal(results[0].transactions.length, 0);
+  assert.equal(results[0].emptyPeriod, true);
+  assert.equal(results[0].warnings.length, 1);
+  assert.match(results[0].warnings[0], /no activity/i);
+  assert.doesNotMatch(results[0].warnings[0], /unsupported|scanned-image/i);
+});
+
+test('UNFCU: active account section sets emptyPeriod=false and parses transactions cleanly', () => {
+  const activeText = [
+    'Checking Account-20002525377',
+    'Account Activity',
+    '12/01/2025 Beginning Balance $2.73',
+    '12/03/2025 Deposit Digital Transfer from T Eytle $200.00 $202.73',
+    '12/04/2025 ATM Withdrawal $98.81 $103.92',
+    '12/31/2025 Ending Balance $103.92',
+    'Statement Ending 12/31/2025',
+  ].join('\n');
+
+  const results = validateResult(unfcu.parse(activeText));
+  assert.equal(results.length, 1);
+  assert.equal(results[0].emptyPeriod, false);
+  assert.equal(results[0].transactions.length, 2);
+  assert.equal(results[0].transactions[0].amount, 200);
+  assert.equal(results[0].transactions[1].amount, -98.81);
+  assert.deepEqual(results[0].warnings, []);
+});

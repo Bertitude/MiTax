@@ -91,19 +91,28 @@ function parseAccountSection(typeLabel, accountNumber, text) {
   const stmtPeriod = text.match(/Statement\s+Ending\s+(\d{2}\/\d{2}\/\d{4})/i);
   const endDate    = stmtPeriod ? parseMDY(stmtPeriod[1]) : '';
 
+  // Positive recognition of a dormant UNFCU account section: UNFCU explicitly
+  // prints "No activity this statement period" and/or "0 Credit(s) This Period"
+  // + "0 Debit(s) This Period". Marking `emptyPeriod: true` stops
+  // `validateResult()` from blaming a valid zero-activity statement as an
+  // unsupported or scanned-image PDF.
+  const dormantMarkers =
+    /No\s+activity\s+this\s+statement\s+period/i.test(text) ||
+    (/\b0\s+Credit\(s\)\s+This\s+Period\b/i.test(text) && /\b0\s+Debit\(s\)\s+This\s+Period\b/i.test(text));
+
   // ── Find the first "Account Activity" and parse all lines from there ─────
   // Multi-page continuations are handled naturally: "Account Activity (continued)"
   // headers are skipped by SKIP_RE; all transaction lines flow through in order.
   const actStart = text.search(/Account Activity/i);
   if (actStart === -1) {
-    return buildResult(typeLabel, accountNumberLast4, accountType, [], endDate);
+    return buildResult(typeLabel, accountNumberLast4, accountType, [], endDate, dormantMarkers);
   }
 
   const transactions = [];
   const lines = text.slice(actStart).split('\n').map(l => l.trim()).filter(Boolean);
   parseActivityLines(lines, transactions);
 
-  return buildResult(typeLabel, accountNumberLast4, accountType, transactions, endDate);
+  return buildResult(typeLabel, accountNumberLast4, accountType, transactions, endDate, dormantMarkers);
 }
 
 // ── Transaction line state machine ────────────────────────────────────────────
@@ -261,13 +270,20 @@ function categorize(desc, amount) {
   return 'Uncategorized';
 }
 
-function buildResult(typeLabel, accountNumberLast4, accountType, transactions, endDate) {
+function buildResult(typeLabel, accountNumberLast4, accountType, transactions, endDate, dormantMarkers = false) {
   applySignConvention(transactions);
 
   const txDates = transactions.map(t => t.date).filter(Boolean).sort();
   const period  = txDates.length
     ? { start: txDates[0], end: txDates[txDates.length - 1] }
     : { start: endDate ? endDate.slice(0, 7) + '-01' : '', end: endDate || '' };
+
+  const emptyPeriod = transactions.length === 0 && !!dormantMarkers;
+  const warnings = [];
+  if (emptyPeriod) {
+    const span = period.start && period.end ? ` (${period.start} to ${period.end})` : '';
+    warnings.push(`No transactions in this statement period${span} — the account had no activity. The statement was read successfully.`);
+  }
 
   return {
     institution:   'UNFCU',
@@ -277,6 +293,8 @@ function buildResult(typeLabel, accountNumberLast4, accountType, transactions, e
     currency:      'USD',
     period,
     transactions,
+    emptyPeriod,
+    warnings,
   };
 }
 
