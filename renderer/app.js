@@ -4632,16 +4632,18 @@ function extractS04GuideData(report, profile = {}) {
   const prof   = (profile && Object.keys(profile).length) ? profile : getProfile();
 
   // Year-accurate TAJ form line numbers
-  const sectionBTotalLine  = params.sectionBTotalLine ?? (year <= 2021 ? 49 : 50);
-  const sectionFNetLine    = params.sectionFNetLine   ?? (year <= 2022 ? 30 : 31);
-  const hasSolarCredit     = params.hasSolarCredit    ?? (year >= 2023);
-  const nisMaxIncome       = params.nisMaxIncome      ?? 5000000;
-  const nisMinContribution = params.nisMinContribution ?? 13000;
-  const edTaxMinWage       = params.edTaxMinWage      ?? null;
-  const threshold          = r.personalThresholdApplied ?? params.personalThreshold ?? 1500096;
-  const band1Max           = params.incomeTaxBand1Max ?? 6000000;
-  const rate1              = params.incomeTaxRate1    ?? 0.25;
-  const rate2              = params.incomeTaxRate2    ?? 0.30;
+  const sectionBTotalLine   = params.sectionBTotalLine   ?? (year <= 2021 ? 49 : 50);
+  const sectionFNetLine     = params.sectionFNetLine     ?? (year <= 2022 ? 30 : 31);
+  const hasSolarCredit      = params.hasSolarCredit      ?? (year >= 2023);
+  const lossGrossSalesLimit = params.lossGrossSalesLimit ?? (year <= 2024 ? 10000000 : (year === 2025 ? 13750000 : 15000000));
+  const fsThreshold         = params.fsThreshold         ?? (year <= 2024 ? 10000000 : (year === 2025 ? 13750000 : 15000000));
+  const nisMaxIncome        = params.nisMaxIncome        ?? 5000000;
+  const nisMinContribution  = params.nisMinContribution  ?? 13000;
+  const edTaxMinWage        = params.edTaxMinWage        ?? null;
+  const threshold           = r.personalThresholdApplied ?? params.personalThreshold ?? 1500096;
+  const band1Max            = params.incomeTaxBand1Max   ?? 6000000;
+  const rate1               = params.incomeTaxRate1      ?? 0.25;
+  const rate2               = params.incomeTaxRate2      ?? 0.30;
 
   // Step 2 — Section B & Schedule 1 Page 1
   const businessGross      = inc.businessProfessionalIncome || 0;
@@ -4659,12 +4661,20 @@ function extractS04GuideData(report, profile = {}) {
   const rawSched1Lines = Array.isArray(r.schedule1?.lines) ? r.schedule1.lines : [];
   const schedule1Lines = rawSched1Lines
     .map(item => ({
-      line:   Number(item.line),
-      label:  item.label || (SCHEDULE1_EXPENSE_LINES.find(l => l.line === Number(item.line))?.label) || `Line ${item.line}`,
-      amount: Number(item.amount ?? item.total ?? 0),
+      line:       Number(item.line),
+      label:      item.label || (SCHEDULE1_EXPENSE_LINES.find(l => l.line === Number(item.line))?.label) || `Line ${item.line}`,
+      amount:     Number(item.amount ?? item.total ?? 0),
+      categories: Array.isArray(item.categories) ? item.categories : [],
     }))
     .filter(item => item.amount > 0)
     .sort((a, b) => a.line - b.line);
+  const line37Entry = schedule1Lines.find(item => item.line === 37);
+  const otherExpensesList = (line37Entry && line37Entry.categories.length > 0)
+    ? line37Entry.categories
+        .filter(c => Number(c.amount || 0) > 0)
+        .map(c => `${c.category || 'Other'}: ${Number(c.amount || 0).toLocaleString('en-JM', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
+        .join('; ')
+    : '';
   const sched1TotalExpenses = r.schedule1?.totalExpenses ?? businessExpenses;
   const sched1NetProfit     = r.schedule1?.netProfit ?? (businessGross - sched1TotalExpenses);
 
@@ -4739,11 +4749,11 @@ function extractS04GuideData(report, profile = {}) {
 
   return {
     year, params, inc, ded, contrib, tax, sum, p24, prof,
-    sectionBTotalLine, sectionFNetLine, hasSolarCredit,
+    sectionBTotalLine, sectionFNetLine, hasSolarCredit, lossGrossSalesLimit, fsThreshold,
     nisMaxIncome, nisMinContribution, edTaxMinWage, threshold, band1Max, rate1, rate2,
     businessGross, businessExpenses, businessNetProfit, rentalIncome, employmentIncome,
     investmentIncome, foreignIncome, otherIncome, seGross, seNetProfit, sectionBTotal,
-    schedule1Lines, sched1TotalExpenses, sched1NetProfit,
+    schedule1Lines, otherExpensesList, sched1TotalExpenses, sched1NetProfit,
     capitalAllowances, covenantedDonations, seNis, lossApplied, approvedRetirementScheme,
     otherDonations, statutoryIncomeFinal, p24Pension, p24NisOver,
     band1Taxable, band1Tax, band2Taxable, band2Tax, taxBeforeCredits,
@@ -4776,16 +4786,12 @@ function buildFieldMappingCard(report) {
   const d     = extractS04GuideData(report);
 
   const is2021        = d.year <= 2021;
-  const bOutsideLine  = is2021 ? 'B38/44' : 'B38/45';
-  const bOtherLine    = is2021 ? 'B46'    : 'B47';
+  const bOtherLine    = is2021 ? 'B46' : 'B47';
   const bTotalLabel   = `B${d.sectionBTotalLine}`;
-  const nrTotalLine   = d.hasSolarCredit ? 'F19' : 'F18';
-  const afterNrLine   = d.hasSolarCredit ? 'F20' : 'F19';
   const fPayeLine     = d.hasSolarCredit ? 'F21' : 'F20';
   const fIntWhtLine   = d.hasSolarCredit ? 'F23' : 'F22';
   const fSpec3Line    = d.hasSolarCredit ? 'F24' : 'F23';
   const fOtherRefLine = d.hasSolarCredit ? 'F29' : 'F28';
-  const refTotalLine  = d.hasSolarCredit ? 'F30' : 'F29';
   const fNetLineLabel = `F${d.sectionFNetLine}`;
   const p24Nht        = d.p24?.nhtDeducted || 0;
   const p24Nis        = d.p24?.nisDeducted || 0;
@@ -4794,24 +4800,114 @@ function buildFieldMappingCard(report) {
     ? ` — Exempt (Sec G Note 3: below $${f(d.edTaxMinWage)} min wage)`
     : (d.edTaxMinWage ? ` (Min wage threshold: $${f(d.edTaxMinWage)})` : '');
 
+  const fmtMillion = n => (n % 1000000 === 0) ? `$${n / 1000000}M` : `$${(n / 1000000).toFixed(2)}M`;
+  const lossLimitLabel = fmtMillion(d.lossGrossSalesLimit);
+  const fsLimitLabel   = fmtMillion(d.fsThreshold);
+  const e04Yes         = report.lossRelief ? !report.lossRelief.capApplied : (d.businessGross < d.lossGrossSalesLimit);
+  const hasP24         = Boolean(d.p24 && (d.employmentIncome > 0 || d.payeCredit > 0 || p24Nis > 0 || p24Nht > 0));
+  const needsFS        = d.businessGross >= d.fsThreshold;
+
+  // Row builders enforcing the Smart Copy button rule:
+  // - Copy button ONLY when editable === true AND non-zero / non-empty
+  // - Editable numeric === 0 → muted "Leave 0.00" pill + .zero-row
+  // - Read-only / auto-calculated (editable === false) → "Auto" pill, no Copy button
+  const numInputRow = (line, label, numVal, cls = '') => {
+    const v = Number(numVal || 0);
+    const isZero = v <= 0;
+    return {
+      line, label, value: fJMD(v), cls, rowCls: isZero ? 'zero-row' : '',
+      editable: true, isZero, copyVal: isZero ? '' : fNum(v), defaultPill: 'Leave 0.00',
+    };
+  };
+  const textInputRow = (line, label, displayVal, copyVal, cls = '', emptyPill = 'Not set') => {
+    const hasVal = Boolean(copyVal && String(copyVal).trim().length > 0);
+    return {
+      line, label, value: displayVal, cls, rowCls: hasVal ? '' : 'zero-row',
+      editable: true, isZero: !hasVal, copyVal: hasVal ? String(copyVal) : '', defaultPill: emptyPill,
+    };
+  };
+  const selectRow = (line, label, value, badgeText) => ({
+    line, label, value, cls: '', rowCls: '',
+    editable: true, isZero: false, copyVal: '', pill: badgeText, pillCls: 'field-map-default',
+  });
+  const autoRow = (line, label, value, cls = '') => ({
+    line, label, value, cls, rowCls: '',
+    editable: false, isZero: false, copyVal: '',
+  });
+  const subItemRow = (label, numVal) => ({
+    line: '↳', label, value: fJMD(numVal), cls: '', rowCls: 'sub-item',
+    editable: false, isZero: false, copyVal: '', hideAction: true,
+  });
+
+  // Step 1 — General Information (Editable Inputs)
   const step1Rows = is2021 ? [
-    ['NIS',   'NIS Number',                                                 d.prof.nisNumber        || '— (set in Settings → Taxpayer Profile)', '', d.prof.nisNumber || ''],
-    ['BEG',   'Account Period Begins',                                      `01-Jan-${d.year}`, '', `01-Jan-${d.year}`],
-    ['END',   'Accounting Period Ends',                                     `31-Dec-${d.year}`, '', `31-Dec-${d.year}`],
-    ['RES',   'Are you a resident of Jamaica?',                             'Yes', '', 'Yes'],
-    ['TRD',   'Have you commenced trading?',                                'Yes', '', 'Yes'],
-    ['START', 'Start Date of Trade',                                        d.prof.startDateOfTrade || '— (set in Settings → Taxpayer Profile)', '', d.prof.startDateOfTrade || ''],
-    ['GAIN',  'Are you gainfully employed/gainfully occupied in Jamaica?',  'Yes', '', 'Yes'],
+    textInputRow('NIS',   'NIS Number',                                                d.prof.nisNumber        || '— (set in Settings → Taxpayer Profile)', d.prof.nisNumber || ''),
+    textInputRow('BEG',   'Account Period Begins',                                     `01-Jan-${d.year}`, `01-Jan-${d.year}`),
+    textInputRow('END',   'Accounting Period Ends',                                    `31-Dec-${d.year}`, `31-Dec-${d.year}`),
+    selectRow   ('RES',   'Are you a resident of Jamaica?',                            'Yes', 'Select Yes'),
+    selectRow   ('TRD',   'Have you commenced trading?',                               'Yes', 'Select Yes'),
+    textInputRow('START', 'Start Date of Trade',                                       d.prof.startDateOfTrade || '— (set in Settings → Taxpayer Profile)', d.prof.startDateOfTrade || ''),
+    selectRow   ('GAIN',  'Are you gainfully employed/gainfully occupied in Jamaica?', 'Yes', 'Select Yes'),
   ] : [
-    ['NIS',   'NIS Number',                                                 d.prof.nisNumber        || '— (set in Settings → Taxpayer Profile)', '', d.prof.nisNumber || ''],
-    ['PER',   'Indicate the period being filed for / Accounting Period',    `01-Jan-${d.year} to 31-Dec-${d.year}`, '', `01-Jan-${d.year}`],
-    ['RES',   'Are you a resident of Jamaica?',                             'Yes', '', 'Yes'],
-    ['TRD',   'Have you commenced trading?',                                'Yes', '', 'Yes'],
-    ['START', 'Start Date of Trade',                                        d.prof.startDateOfTrade || '— (set in Settings → Taxpayer Profile)', '', d.prof.startDateOfTrade || ''],
-    ['OCC',   'Gainfully occupied / Gainfully employed in Jamaica?',        d.p24 ? 'Occupied: Yes · Employed: Yes' : 'Occupied: Yes · Employed: No', '', 'Yes'],
-    ['ACCT',  'The Financial Accounts were prepared',                       'Internally', '', 'Internally'],
-    ['TEL',   'Contact Number',                                             d.prof.contactNumber    || '— (set in Settings → Taxpayer Profile)', '', d.prof.contactNumber || ''],
+    textInputRow('NIS',   'NIS Number',                                                d.prof.nisNumber        || '— (set in Settings → Taxpayer Profile)', d.prof.nisNumber || ''),
+    selectRow   ('FIRST', 'Is this your first time filing?',                           'No', 'Select No'),
+    textInputRow('PER',   'Indicate the period being filed for',                       `01-Jan-${d.year} to 31-Dec-${d.year}`, `01-Jan-${d.year}`),
+    textInputRow('BEG',   'Account Period Begins',                                     `01-Jan-${d.year}`, `01-Jan-${d.year}`),
+    textInputRow('END',   'Accounting Period Ends',                                    `31-Dec-${d.year}`, `31-Dec-${d.year}`),
+    selectRow   ('RES',   'Are you a resident of Jamaica?',                            'Yes', 'Select Yes'),
+    selectRow   ('TRD',   'Have you commenced trading?',                               'Yes', 'Select Yes'),
+    textInputRow('START', 'Start Date of Trade',                                       d.prof.startDateOfTrade || '— (set in Settings → Taxpayer Profile)', d.prof.startDateOfTrade || ''),
+    selectRow   ('OCC',   'Gainfully occupied / Gainfully employed?',                  d.p24 ? 'Occupied: Yes · Employed: Yes' : 'Occupied: Yes · Employed: No', d.p24 ? 'Yes / Yes' : 'Yes / No'),
+    selectRow   ('ACCT',  'Financial Accounts prepared:',                              'Internally', 'Internally'),
+    textInputRow('TEL',   'Contact Number',                                            d.prof.contactNumber    || '— (set in Settings → Taxpayer Profile)', d.prof.contactNumber || ''),
   ];
+
+  // Step 2 — Schedule 1 Page 1 (open from Line 01) + Section B direct editable/modal inputs
+  const sched1InputRows = [
+    numInputRow('S1-01', 'Gross Receipts / Sales / Income  [Open Schedule 1 from Line 01]', d.businessGross),
+  ];
+  if (d.schedule1Lines.length) {
+    for (const item of d.schedule1Lines) {
+      sched1InputRows.push(
+        numInputRow(`S1-${String(item.line).padStart(2, '0')}`, item.label, item.amount)
+      );
+      if (item.line === 37 && item.categories.length > 0) {
+        const nonZeroCats = item.categories.filter(c => Number(c.amount || 0) > 0);
+        for (const c of nonZeroCats) {
+          sched1InputRows.push(subItemRow(c.category || 'Other', c.amount));
+        }
+        if (d.otherExpensesList) {
+          sched1InputRows.push(
+            textInputRow(
+              'S1-37L',
+              'Other Expenses (List) — paste into TAJ description',
+              d.otherExpensesList,
+              d.otherExpensesList,
+              'text-val'
+            )
+          );
+        }
+      }
+    }
+  } else {
+    sched1InputRows.push(
+      numInputRow('S1-37', 'Other Expenses (unitemized / legacy report)', d.sched1TotalExpenses)
+    );
+  }
+
+  const sectionBInputRows = [
+    numInputRow('B09',        'Gross Rental Income',                                          d.rentalIncome),
+    numInputRow('B12',        'Employment Salary (enter via P24 modal)',                      d.employmentIncome),
+    numInputRow('B32',        'Investment Income (Dividends / Interest)',                     d.investmentIncome),
+    numInputRow('B38',        'Outside Island Net Business Profits (via Outside Income modal)', d.foreignIncome),
+    numInputRow(bOtherLine,   'Other Income',                                                 d.otherIncome),
+  ];
+
+  // Step 5 — Attachments note
+  const attParts = [];
+  if (hasP24) attParts.push('P24 Certificate(s) required');
+  if (needsFS) attParts.push(`Financial Statements required (gross ≥ ${fsLimitLabel})`);
+  else attParts.push(`Financial Statements not required (gross < ${fsLimitLabel})`);
 
   const SECTIONS = [
     {
@@ -4819,126 +4915,130 @@ function buildFieldMappingCard(report) {
       rows: step1Rows,
     },
     {
-      title: 'Step 2 — Schedule 1 Page 1: Enter Trading Income & Expenses First (Lines 1–39)',
-      rows: [
-        ['S1-01', 'Gross Receipts / Sales / Income  [Enter in Schedule 1]', fJMD(d.businessGross), '', fNum(d.businessGross)],
-        ...(d.schedule1Lines.length
-          ? d.schedule1Lines.map(item => [
-              `S1-${String(item.line).padStart(2, '0')}`,
-              `${item.label}  [Enter in Schedule 1]`,
-              fJMD(item.amount),
-              '',
-              fNum(item.amount),
-            ])
-          : [['S1-37', 'Other Expenses (unitemized / legacy report)  [Enter in Schedule 1]', fJMD(d.sched1TotalExpenses), '', fNum(d.sched1TotalExpenses)]]),
-        ['S1-38', 'TOTAL ALLOWABLE EXPENSES  (Schedule 1 Line 38 — Auto)', fJMD(d.sched1TotalExpenses), 'total', fNum(d.sched1TotalExpenses)],
-        ['S1-39', 'NET PROFIT / (LOSS)  (Schedule 1 Line 39 — Auto)',      fJMD(d.sched1NetProfit),     'total', fNum(d.sched1NetProfit)],
+      title: 'Step 2 — Schedule 1 Page 1 & Section B (Editable Inputs Only)',
+      subgroups: [
+        { subhead: 'Schedule 1 Page 1 (open from Section B Line 01)', rows: sched1InputRows },
+        { subhead: 'Section B — Direct Editable / Modal Inputs',      rows: sectionBInputRows },
       ],
     },
     {
-      title: `Step 2 (cont.) — Section B: Summary of Income (Total: Line ${d.sectionBTotalLine})`,
+      title: 'Step 3 — Sections D & E (Editable Inputs Only)',
       rows: [
-        ['B01',         'Gross Receipts / Sales  [Auto from Schedule 1]',          fJMD(d.businessGross),     '', fNum(d.businessGross)],
-        ['B04',         'Business / Admin Expenses  [Auto from Schedule 1]',       fJMD(d.businessExpenses),  '', fNum(d.businessExpenses)],
-        ['B07',         'Net Profit/(Loss) from Trade  [Auto]',                    fJMD(d.businessNetProfit), '', fNum(d.businessNetProfit)],
-        ['B09/11',      'Rental Income  [Enter if applicable]',                    fJMD(d.rentalIncome),      '', fNum(d.rentalIncome)],
-        ['B12/24',      'Employment Income  [Enter via P24 modal]',                fJMD(d.employmentIncome),  '', fNum(d.employmentIncome)],
-        ['B32/37',      'Investment Income (Dividends / Interest)',                fJMD(d.investmentIncome),  '', fNum(d.investmentIncome)],
-        [bOutsideLine,  'Income from Outside the Island (Foreign-Sourced)',        fJMD(d.foreignIncome),     '', fNum(d.foreignIncome)],
-        [bOtherLine,    'Other Income',                                            fJMD(d.otherIncome),       '', fNum(d.otherIncome)],
-        [bTotalLabel,   `TOTAL INCOME  (Section B Line ${d.sectionBTotalLine} — Auto)`, fJMD(d.sectionBTotal), 'total', fNum(d.sectionBTotal)],
+        numInputRow('D01', 'Total Capital Allowances',                                            d.capitalAllowances),
+        numInputRow('D02', 'Covenanted Donations',                                                d.covenantedDonations),
+        numInputRow('D06', d.p24Pension > 0
+          ? 'Contributions to Approved Retirement Scheme (ineligible — P24 pension present)'
+          : 'Contributions to Approved Retirement Scheme (only if P24 pension is 0)',             d.approvedRetirementScheme),
+        numInputRow('D07', 'Other Donations',                                                     d.otherDonations),
+        numInputRow('E01', 'Losses brought forward from previous years',                          report.lossRelief?.lossesBroughtForward || 0),
+        selectRow  ('E04', `Within first 6 years OR Gross Sales < ${lossLimitLabel}?`,            e04Yes ? 'Yes' : 'No', e04Yes ? 'Select Yes' : 'Select No'),
       ],
     },
     {
-      title: 'Step 3 — Sections C, D & E: Deductions, Losses & Statutory Income',
+      title: `Step 4 — Sections F & G (Editable Inputs Only · ${d.hasSolarCredit ? '2023+ layout' : '2021–2022 layout'})`,
       rows: [
-        ['D01', 'Capital Allowances',                                            fJMD(d.capitalAllowances),        '', fNum(d.capitalAllowances)],
-        ['D02', 'Covenanted Donations',                                          fJMD(d.covenantedDonations),      '', fNum(d.covenantedDonations)],
-        ['D04', 'Self-Employed NIS Contributions (6% SE — Auto from Sched B)',   fJMD(d.seNis),                    '', fNum(d.seNis)],
-        ['D05', `Available Losses Claimed (Section E Line 4)${report.lossRelief?.capApplied ? ' — 50% cap applied' : ''}`, fJMD(d.lossApplied), '', fNum(d.lossApplied)],
-        ...(report.lossRelief ? [
-          ['E01', 'Section E Line 1 — Losses Brought Forward (from prior S04)',  fJMD(report.lossRelief.lossesBroughtForward), '', fNum(report.lossRelief.lossesBroughtForward)],
-          ['E05', `Section E Line 5 — Losses Carried Forward to ${d.year + 1}`,  fJMD(report.lossRelief.lossCarriedForward),   '', fNum(report.lossRelief.lossCarriedForward)],
-        ] : []),
-        ['D06', 'Approved Retirement Scheme',                                    fJMD(d.approvedRetirementScheme), '', fNum(d.approvedRetirementScheme)],
-        ['D07', 'Other Donations',                                               fJMD(d.otherDonations),           '', fNum(d.otherDonations)],
-        ...(d.p24Pension > 0 ? [
-          ['P24', 'P24 Approved Pension / Superannuation (already deducted)',    fJMD(d.p24Pension),               '', fNum(d.p24Pension)],
-        ] : []),
-        ['D09', 'STATUTORY INCOME  (Section D Line 9 — Auto)',                   fJMD(d.statutoryIncomeFinal),     'total', fNum(d.statutoryIncomeFinal)],
-      ],
-    },
-    {
-      title: `Step 4 — Section F: Income Tax (Net Line ${d.sectionFNetLine})`,
-      rows: [
-        ['F02',         'Statutory Income  [Auto]',                                           fJMD(d.statutoryIncomeFinal),      '', fNum(d.statutoryIncomeFinal)],
-        ['F03',         '0% Personal Income Tax Threshold  [Auto]',                           fJMD(d.threshold),                 '', fNum(d.threshold)],
-        ['F05/06',      `25% Band (${fJMD(d.band1Taxable)} @ 25%)  [Auto]`,                   fJMD(d.band1Tax),                  '', fNum(d.band1Tax)],
-        ['F07/08',      `30% Band (${fJMD(d.band2Taxable)} @ 30% above $${f(d.band1Max)})`,   fJMD(d.band2Tax),                  '', fNum(d.band2Tax)],
-        ['F11',         'TOTAL INCOME TAX BEFORE CREDITS  (Line 11 — Auto)',                  fJMD(d.taxBeforeCredits),          'total', fNum(d.taxBeforeCredits)],
-        ['F13',         "Non-Refundable: Contractor's Levy",                                  fJMD(d.contractorsLevy),           'credit', fNum(d.contractorsLevy)],
-        ['F16',         'Non-Refundable: Other Credits',                                      fJMD(d.otherNonRefundableCredits), 'credit', fNum(d.otherNonRefundableCredits)],
+        numInputRow('F13',          "Contractor's Levy",                                          d.contractorsLevy,           'credit'),
+        numInputRow('F16',          'Other Non-Refundable Tax Credits',                           d.otherNonRefundableCredits, 'credit'),
         ...(d.hasSolarCredit ? [
-          ['F18',       'Non-Refundable: Residential Solar PV Credit (2023+)',                fJMD(d.solarPvCredit),             'credit', fNum(d.solarPvCredit)],
+          numInputRow('F18',        'Residential Solar PV Credit (2023+)',                        d.solarPvCredit,             'credit'),
         ] : []),
-        [nrTotalLine,   `Total Non-Refundable Credits  (Line ${nrTotalLine.slice(1)} — Auto)`, fJMD(d.totalNonRefundable),       'credit', fNum(d.totalNonRefundable)],
-        [afterNrLine,   `Tax After Non-Refundable Credits  (Line ${afterNrLine.slice(1)} — Auto)`, fJMD(d.taxAfterNonRefundable), '', fNum(d.taxAfterNonRefundable)],
-        [fPayeLine,     'Refundable: PAYE Income Tax Withheld  [Auto from P24]',              fJMD(d.payeCredit),                'credit', fNum(d.payeCredit)],
-        [fIntWhtLine,   'Refundable: Tax Deducted from Gross Interest',                       fJMD(d.interestTaxWithheld),       'credit', fNum(d.interestTaxWithheld)],
-        [fSpec3Line,    'Refundable: 3% Tax Withheld on Specified Services',                  fJMD(d.specifiedServices3Pct),     'credit', fNum(d.specifiedServices3Pct)],
-        [fOtherRefLine, 'Refundable: Other Credits',                                          fJMD(d.otherRefundableCredits),    'credit', fNum(d.otherRefundableCredits)],
-        [refTotalLine,  `Total Refundable Credits  (Line ${refTotalLine.slice(1)} — Auto)`,   fJMD(d.totalRefundable),           'credit', fNum(d.totalRefundable)],
-        [fNetLineLabel, d.incomeTaxRefundable > 0
-          ? `NET INCOME TAX REFUNDABLE  (Section F Line ${d.sectionFNetLine})`
-          : `NET INCOME TAX PAYABLE  (Section F Line ${d.sectionFNetLine})`,
+        autoRow    (fPayeLine,      'PAYE Tax Deducted by Employer (Auto from P24)',              fJMD(d.payeCredit),          'credit'),
+        numInputRow(fIntWhtLine,    'Tax Deducted from Gross Interest',                           d.interestTaxWithheld,       'credit'),
+        numInputRow(fSpec3Line,     '3% Tax Withheld on Specified Services',                      d.specifiedServices3Pct,     'credit'),
+        numInputRow(fOtherRefLine,  'Other Refundable Tax Credits',                               d.otherRefundableCredits,    'credit'),
+        numInputRow('G05',          'Education Tax deducted/paid by Employer(s) (P24)',           d.edP24Withheld,             'credit'),
+      ],
+    },
+    {
+      title: 'Step 5 — Schedule A (NHT), Schedule B (NIS) & Attachments (Editable Inputs Only)',
+      rows: [
+        selectRow  ('A-Q9',    'Schedule A — Self-employment income?',                                  'Yes', 'Select Yes'),
+        numInputRow('A-C10',   'Schedule A, Sec C Line 10 — NHT Deducted by Employer (P24)',            p24Nht, 'credit'),
+        selectRow  ('B-Q7/10', 'Schedule B — Employed during year / Self-employment income?',           d.p24 ? 'Employed: Yes · SE: Yes' : 'Employed: No · SE: Yes', d.p24 ? 'Yes / Yes' : 'No / Yes'),
+        numInputRow('B-C09',   'Schedule B, Sec C Line 9 — NIS Deducted by Employer (P24)',             p24Nis, 'credit'),
+        {
+          line: 'ATT', label: 'Attachments', value: attParts.join(' · '), cls: 'text-val', rowCls: '',
+          editable: false, isZero: false, copyVal: '', pill: (hasP24 || needsFS) ? 'Attach' : 'None', pillCls: 'field-map-default',
+        },
+      ],
+    },
+    {
+      title: 'Step 6 — Final Review & Verification (Cross-Check Against TAJ Summary)',
+      rows: [
+        autoRow('S1-38',        'Total Allowable Expenses (Schedule 1 Line 38)',                         fJMD(d.sched1TotalExpenses),  'total'),
+        autoRow('S1-39',        'Net Profit / (Loss) (Schedule 1 Line 39)',                              fJMD(d.sched1NetProfit),      'total'),
+        autoRow(bTotalLabel,    `Total Income (Section B Line ${d.sectionBTotalLine})`,                  fJMD(d.sectionBTotal),        'total'),
+        autoRow('D04',          'Self-Employed NIS Contributions (6% SE)',                               fJMD(d.seNis)),
+        autoRow('D05',          `Available Losses Claimed (Section E Line 4)${report.lossRelief?.capApplied ? ' — 50% cap applied' : ''}`, fJMD(d.lossApplied)),
+        autoRow('D09',          'Statutory Income (Section D Line 9)',                                   fJMD(d.statutoryIncomeFinal), 'total'),
+        ...(report.lossRelief ? [
+          autoRow('E05',        `Losses Carried Forward to ${d.year + 1} (Section E Line 5)`,            fJMD(report.lossRelief.lossCarriedForward)),
+        ] : []),
+        autoRow('F02',          'Statutory Income',                                                      fJMD(d.statutoryIncomeFinal)),
+        autoRow('F03',          '0% Personal Income Tax Threshold',                                      fJMD(d.threshold)),
+        autoRow('F05/06',       `25% Band (${fJMD(d.band1Taxable)} @ 25%)`,                              fJMD(d.band1Tax)),
+        autoRow('F07/08',       `30% Band (${fJMD(d.band2Taxable)} @ 30% above $${f(d.band1Max)})`,      fJMD(d.band2Tax)),
+        autoRow('F11',          'Total Income Tax Before Credits (Line 11)',                             fJMD(d.taxBeforeCredits),     'total'),
+        autoRow(fNetLineLabel,
+          d.incomeTaxRefundable > 0
+            ? `Net Income Tax Refundable (Section F Line ${d.sectionFNetLine})`
+            : `Net Income Tax Payable (Section F Line ${d.sectionFNetLine})`,
           d.incomeTaxRefundable > 0 ? `(${fJMD(d.incomeTaxRefundable)})` : fJMD(d.netIncomeTaxPayable),
-          d.incomeTaxRefundable > 0 ? 'credit' : 'total',
-          fNum(d.incomeTaxRefundable > 0 ? d.incomeTaxRefundable : d.netIncomeTaxPayable)],
-      ],
-    },
-    {
-      title: 'Step 4 (cont.) — Section G: Education Tax (2.25% SE)',
-      rows: [
-        ['G01', 'Investment Income Excluded from Education Tax  [Auto]',         fJMD(d.edInvestmentExcluded), '', fNum(d.edInvestmentExcluded)],
-        ['G03', `Assessable Earnings for Education Tax${edMinWageNote}`,         fJMD(d.edAssessableEarnings), '', fNum(d.edAssessableEarnings)],
-        ['G04', 'Education Tax Payable (2.25% on Line 3 — Auto)',                fJMD(d.edTaxPayable),         '', fNum(d.edTaxPayable)],
-        ['G05', 'Education Tax Deducted by Employer (P24)  [Enter if P24]',      fJMD(d.edP24Withheld),        'credit', fNum(d.edP24Withheld)],
-        ['G06', 'NET EDUCATION TAX PAYABLE ON S04  (Section G Line 6 — Auto)',   fJMD(d.edNetPayable),         'total', fNum(d.edNetPayable)],
-      ],
-    },
-    {
-      title: 'Step 5 — Schedule A (NHT 3% SE) & Schedule B (NIS 6% SE)',
-      rows: [
-        ['A-BASE', 'Schedule A — NHT Assessable SE Net Profit (excl. Investment & P24)', fJMD(d.nhtAssessable), '', fNum(d.nhtAssessable)],
-        ['A-C10',  'Schedule A, Sec C Line 10 — NHT Deducted by Employer (P24)  [Enter]', fJMD(p24Nht),         'credit', fNum(p24Nht)],
-        ['A-NHT',  'Schedule A, Sec C Line 11 — Net Self-Employed NHT Payable (3%)',     fJMD(d.seNht),         'total', fNum(d.seNht)],
-        ['B-CAP',  `Schedule B — NIS Shared Ceiling ($${f(d.nisMaxIncome)}) / Min Floor ($${f(d.nisMinContribution)})`, d.nisFloorApplied ? `Floor applied ($${f(d.nisMinContribution)})` : `$${f(d.nisMaxIncome)} ceiling`, '', fNum(d.nisMaxIncome)],
-        ['B-C09',  'Schedule B, Sec C Line 9 — NIS Deducted by Employer (P24)  [Enter]', fJMD(p24Nis),          'credit', fNum(p24Nis)],
-        ['B-NIS',  'Schedule B, Sec C Line 10 — Net Self-Employed NIS Payable (6%)',     fJMD(d.seNis),         'total', fNum(d.seNis)],
+          d.incomeTaxRefundable > 0 ? 'credit' : 'total'),
+        autoRow('G03',          `Education Tax Assessable Earnings${edMinWageNote}`,                     fJMD(d.edAssessableEarnings)),
+        autoRow('G06',          'Net Education Tax Payable (Section G Line 6)',                          fJMD(d.edNetPayable),         'total'),
+        autoRow('A-C11',        'Net Self-Employed NHT Payable (3% · Schedule A Sec C Line 11)',         fJMD(d.seNht),                'total'),
+        autoRow('B-C10',        `Net Self-Employed NIS Payable (6% · Schedule B Sec C Line 10)${d.nisFloorApplied ? ` — $${f(d.nisMinContribution)} floor` : ''}`, fJMD(d.seNis), 'total'),
         ...(d.p24NisOver > 0 ? [
-          ['MLSS', 'P24 Employee NIS Overpayment (claim separately from MLSS/TAJ)',      fJMD(d.p24NisOver),    'credit', fNum(d.p24NisOver)],
+          autoRow('MLSS',       'P24 Employee NIS Overpayment (claim separately from MLSS/TAJ)',         fJMD(d.p24NisOver),           'credit'),
         ] : []),
       ],
     },
   ];
 
+  const renderRow = row => {
+    let actionHtml = '';
+    if (row.hideAction) {
+      actionHtml = '<span class="field-map-action-spacer"></span>';
+    } else if (row.pill) {
+      actionHtml = `<span class="${escAttr(row.pillCls || 'field-map-default')}">${escHtml(row.pill)}</span>`;
+    } else if (row.editable && !row.isZero && row.copyVal) {
+      actionHtml = `<button class="field-map-copy" data-value="${escAttr(row.copyVal)}" title="Copy plain value to clipboard">Copy</button>`;
+    } else if (row.editable && row.isZero) {
+      actionHtml = `<span class="field-map-default">${escHtml(row.defaultPill || 'Leave 0.00')}</span>`;
+    } else {
+      actionHtml = '<span class="field-map-auto">Auto</span>';
+    }
+    const rowClasses = ['field-map-row', row.rowCls].filter(Boolean).join(' ');
+    const valClasses = ['field-map-value', row.cls].filter(Boolean).join(' ');
+    return `
+      <div class="${escAttr(rowClasses)}">
+        <span class="field-map-line">${escHtml(row.line)}</span>
+        <span class="field-map-label">${escHtml(row.label)}</span>
+        <span class="${escAttr(valClasses)}">${escHtml(row.value)}</span>
+        ${actionHtml}
+      </div>
+    `;
+  };
+
   const card = document.createElement('div');
   card.className = 'card';
   card.style.cssText = 'margin-top:16px;display:none;';  // hidden until toggled
 
-  const sectionsHtml = SECTIONS.map(sec => `
-    <div class="field-map-section">
-      <div class="field-map-section-title">${escHtml(sec.title)}</div>
-      ${sec.rows.map(([line, label, value, cls, copyVal]) => `
-        <div class="field-map-row">
-          <span class="field-map-line">${escHtml(line)}</span>
-          <span class="field-map-label">${escHtml(label)}</span>
-          <span class="field-map-value ${escAttr(cls)}">${escHtml(value)}</span>
-          <button class="field-map-copy" data-value="${escAttr(copyVal !== undefined ? copyVal : value)}" title="Copy plain value to clipboard">Copy</button>
-        </div>
-      `).join('')}
-    </div>
-  `).join('');
+  const sectionsHtml = SECTIONS.map(sec => {
+    const bodyHtml = sec.subgroups
+      ? sec.subgroups.map(sg => `
+          <div class="field-map-subhead">${escHtml(sg.subhead)}</div>
+          ${sg.rows.map(renderRow).join('')}
+        `).join('')
+      : sec.rows.map(renderRow).join('');
+    return `
+      <div class="field-map-section">
+        <div class="field-map-section-title">${escHtml(sec.title)}</div>
+        ${bodyHtml}
+      </div>
+    `;
+  }).join('');
 
   const secIRows = [
     ['01', 'Income Tax',                            d.sectionI.incomeTax],
@@ -4949,7 +5049,7 @@ function buildFieldMappingCard(report) {
 
   const sectionIHtml = `
     <div class="field-map-section">
-      <div class="field-map-section-title">Step 6 — Section I: Summary &amp; Balance Due (Lines 01–04)</div>
+      <div class="field-map-subhead">Section I — Summary &amp; Balance Due (Lines 01–04 · Auto-calculated by TAJ on Step 6)</div>
       <table class="field-map-sec-i">
         <thead>
           <tr>
@@ -4958,7 +5058,6 @@ function buildFieldMappingCard(report) {
             <th class="num">(a) Net Payable</th>
             <th class="num">(b) Est. S04A Paid</th>
             <th class="num">(c) Balance Due</th>
-            <th style="width:60px;"></th>
           </tr>
         </thead>
         <tbody>
@@ -4969,7 +5068,6 @@ function buildFieldMappingCard(report) {
               <td class="num">${escHtml(fJMD(r.payable))}</td>
               <td class="num" style="color:var(--accent2);">${escHtml(fJMD(r.estimatedPaid))}</td>
               <td class="num" style="font-weight:700;">${escHtml(fJMD(r.balanceDue))}</td>
-              <td style="text-align:right;"><button class="field-map-copy" data-value="${escAttr(fNum(r.balanceDue))}" title="Copy Balance Due">Copy</button></td>
             </tr>
           `).join('')}
           <tr class="total-row">
@@ -4978,7 +5076,6 @@ function buildFieldMappingCard(report) {
             <td class="num">${escHtml(fJMD(d.sectionI.totalPayable))}</td>
             <td class="num" style="color:var(--accent2);">${escHtml(fJMD(d.sectionI.totalEstimatedPaid))}</td>
             <td class="num" style="color:var(--warn);">${escHtml(fJMD(d.sectionI.totalBalanceDue))}</td>
-            <td style="text-align:right;"><button class="field-map-copy" data-value="${escAttr(fNum(d.sectionI.totalBalanceDue))}" title="Copy Total Balance Due">Copy</button></td>
           </tr>
         </tbody>
       </table>
@@ -4990,10 +5087,9 @@ function buildFieldMappingCard(report) {
       <div style="flex:1;">
         <div style="font-size:15px;font-weight:700;">📋 TAJ e-Services Field Guide (6-Step Form S04)</div>
         <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
-          Maps each MiTax figure to the live 6-step
+          Steps 1–5 show only the editable inputs on
           <a href="#" id="taj-link-in-card" style="color:var(--accent);">TAJ e-Services Form S04</a>
-          (Sec B Line ${d.sectionBTotalLine}, Sec F Line ${d.sectionFNetLine}).
-          Click <strong>Copy</strong> to paste directly into mytaxes.ads.taj.gov.jm.
+          (Sec B Line ${d.sectionBTotalLine}, Sec F Line ${d.sectionFNetLine}); Step 6 cross-checks all TAJ auto-calculated totals.
         </div>
       </div>
       <span class="badge" style="background:rgba(88,166,255,0.15);color:var(--accent);font-size:10px;">Tax Year ${escHtml(d.year)}</span>
@@ -5298,7 +5394,16 @@ function buildPrintHTML(report, profile = {}) {
   <table>
     ${sectionHeader('STEP 2 (CONT.) — SCHEDULE 1 PAGE 1: ALLOWABLE BUSINESS EXPENSES (LINES 8–37)')}
     ${d.schedule1Lines.length
-      ? d.schedule1Lines.map(item => row(`S1-${String(item.line).padStart(2, '0')}`, item.label, fJMD(item.amount))).join('')
+      ? d.schedule1Lines.map(item => {
+          let html = row(`S1-${String(item.line).padStart(2, '0')}`, item.label, fJMD(item.amount));
+          if (item.line === 37 && item.categories.length > 0) {
+            html += item.categories
+              .filter(c => Number(c.amount || 0) > 0)
+              .map(c => row('↳', c.category || 'Other', fJMD(c.amount), false, true))
+              .join('');
+          }
+          return html;
+        }).join('')
       : row('S1-37', 'Other Expenses (unitemized / legacy report)', fJMD(d.sched1TotalExpenses))}
     ${row('S1-38', 'TOTAL ALLOWABLE EXPENSES  (Schedule 1 Line 38)', fJMD(d.sched1TotalExpenses), true)}
     ${row('S1-39', 'NET PROFIT / (LOSS)  (Schedule 1 Line 39)',      fJMD(d.sched1NetProfit), true)}

@@ -4,6 +4,17 @@ All notable changes to MiTax are documented here.
 
 ---
 
+## [1.5.2] — 2026-12-16
+
+### Improved
+- **TAJ e-Services Field Guide UX overhaul across all years (2021–2027):**
+  - **Steps 1–5 now display editable TAJ inputs only**, matching the exact boxes shown on TAJ's wizard screens in top-to-bottom order (year-accurate for `2021`, `2022`, and `2023–2027`).
+  - **Smart Copy buttons:** `Copy` buttons now appear only on **non-zero editable inputs**; `$0.00` optional fields are dimmed with a `Leave 0.00` badge, and auto-calculated lines show an `Auto` pill with no Copy button.
+  - **Itemized `Schedule 1, Line 37 (Other Expenses)`:** Renders per-category sub-rows underneath `S1-37` (in both the Field Guide and exported PDF) plus a one-click `Copy` text list (`S1-37L`) ready to paste into TAJ's `37. Other Expenses (List)` box.
+  - **Step 6 Final Review & Verification:** Consolidates all TAJ auto-calculated lines (`S1-38/39`, `B49/50`, `D04/05/09`, `E05`, `F02–F11`, `F30/31`, `G03/06`, `Schedules A & B`, and `Section I`) into one clean read-only cross-check section.
+
+---
+
 ## [1.5.1] — 2026-12-16
 
 ### Fixed
